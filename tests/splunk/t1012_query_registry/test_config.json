@@ -11,12 +11,12 @@
     },
     "negative/event_001.json": {
       "origin": "synthetic",
-      "description": "Synthetic (hand-built, never observed in the lab): reg.exe writing a value with 'reg  add HKCU\\Software\\LabApp\\Settings ...' from cmd.exe. Same binary and hive, but no query verb, so it must not match. Built in the same Splunk export shape as the captured events; parsed fields, Message and _raw agree.",
+      "description": "reg.exe writing a value with 'reg  add HKCU\\Software\\LabApp\\Settings ...' from cmd.exe. Same binary and hive, but no query verb, so it must not match.",
       "derived_from": "positive/event_001.json"
     },
     "negative/event_002.json": {
       "origin": "synthetic",
-      "description": "Synthetic (hand-built, never observed in the lab): reg.exe running 'reg  query \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\" /v ProductName' as NT AUTHORITY\\SYSTEM with parent C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunkd.exe. Exercises the splunkd.exe parent exclusion, so it must not match. Built in the same Splunk export shape as the captured events; parsed fields, Message and _raw agree.",
+      "description": "reg.exe running 'reg  query \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\" /v ProductName' as NT AUTHORITY\\SYSTEM with parent C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunkd.exe. Exercises the splunkd.exe parent exclusion, so it must not match.",
       "derived_from": "positive/event_001.json"
     }
   }

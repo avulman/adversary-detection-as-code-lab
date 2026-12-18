@@ -2,15 +2,15 @@
   "fixtures": {
     "positive/event_001.json": {
       "origin": "synthetic",
-      "description": "Synthetic (hand-built, never observed in the lab) Security Onion zeek.conn document: WIN-ENDPOINT-01 10.10.10.20 to ATTACKER 10.10.10.50 on tcp/22 (the validation scenario's 'ssh user@10.10.10.50'). East-west, so it must match. Field names follow Security Onion's Zeek conn mapping (event.dataset zeek.conn, source/destination ip and port, network.transport, log.id.uid, connection.state); values are invented. The original fixture was a 3-field copy of the rule and has been replaced."
+      "description": "Zeek conn record: WIN-ENDPOINT-01 10.10.10.20 to ATTACKER 10.10.10.50 on tcp/22 (the validation scenario's 'ssh user@10.10.10.50'). East-west, so it must match. The original fixture was a 3-field copy of the rule and has been replaced."
     },
     "negative/event_001.json": {
       "origin": "synthetic",
-      "description": "Synthetic (hand-built, never observed in the lab) Security Onion zeek.conn document: Management network host 192.168.116.1 to SPLUNK-SERVER 10.10.10.30 on tcp/22 (administrative SSH from the management network). The source is outside 10.10.10.0/24, so it must not match."
+      "description": "Zeek conn record: Management network host 192.168.116.1 to SPLUNK-SERVER 10.10.10.30 on tcp/22 (administrative SSH from the management network). The source is outside 10.10.10.0/24, so it must not match."
     },
     "negative/event_002.json": {
       "origin": "synthetic",
-      "description": "Synthetic (hand-built, never observed in the lab) Security Onion zeek.conn document: ATTACKER 10.10.10.50 to external address 203.0.113.10 (TEST-NET-3) on tcp/22, unanswered (S0). The destination is outside 10.10.10.0/24, so it must not match."
+      "description": "Zeek conn record: ATTACKER 10.10.10.50 to external address 203.0.113.10 (TEST-NET-3) on tcp/22, unanswered (S0). The destination is outside 10.10.10.0/24, so it must not match."
     }
   }
 }
