@@ -1,19 +1,20 @@
-from pathlib import Path
 import os
-import sys
 import requests
 
-# root directory relative to this program's location
-ROOT = Path(__file__).resolve().parent.parent
-
-# directory containing Splunk rules, specifically MITRE ATT&CK
-MITRE_ATTACK_DIR = ROOT / "detections" / "splunk" / "mitre-att&ck"
+from detection_common import fail, list_splunk_files, parse_splunk_detection
 
 # required Splunk detection files
 SPLUNK_BASE_URL = os.getenv("SPLUNK_BASE_URL", "").rstrip("/")
 SPLUNK_USERNAME = os.getenv("SPLUNK_USERNAME", "")
 SPLUNK_PASSWORD = os.getenv("SPLUNK_PASSWORD", "")
 ALERT_EMAIL_TO = os.getenv("ALERT_EMAIL_TO", "")
+
+# default search window: on a */5 schedule each run searches the 5 minutes
+# that ended 5 minutes ago, so windows are contiguous and late-indexed events
+# have a 5 minute buffer to arrive. A detection can override these with
+# `# earliest_time:` and `# latest_time:` metadata.
+DEFAULT_EARLIEST_TIME = "-10m@m"
+DEFAULT_LATEST_TIME = "-5m@m"
 
 # disable SSL cert warnings because lab instance of Splunk
 requests.packages.urllib3.disable_warnings()
@@ -26,55 +27,6 @@ Deploys Splunk detections as scheduled alerts via REST API.
 - Creates or updates saved searches
 - Configures alerting and scheduling
 """
-
-# fail helper
-def fail(msg: str):
-    print(f"[FAIL] {msg}")
-    sys.exit(1)
-
-
-# read Splunk detection file line-by-line
-def parse_detection_file(path: Path):
-    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-    # metadata is stored in the commented header liens such as name: Suspicious Activity
-    metadata = {}
-
-    # holds actual SPL search
-    query_lines = []
-
-    # iterate metadata lines
-    for line in lines:
-        if line.startswith("# ") and ":" in line:
-            key, value = line[2:].split(":", 1)
-            metadata[key.strip().lower()] = value.strip()
-        else:
-            query_lines.append(line)
-
-    # rebuild SPL query from remaining lines
-    query = "\n".join(query_lines).strip()
-
-    # every detection file must contain these fields
-    required = [
-        "name",
-        "mitre",
-        "description",
-        "app",
-        "cron_schedule",
-        "disabled",
-        "email_subject",
-        "email_message",
-    ]
-
-    # fail if detection is missing required metadata fields
-    missing = [k for k in required if k not in metadata]
-    if missing:
-        fail(f"{path.name} missing metadata keys: {', '.join(missing)}")
-
-    # fail if detection has no SPL query content
-    if not query:
-        fail(f"{path.name} has an empty search query")
-
-    return metadata, query
 
 
 # establish Splunk connection
@@ -122,8 +74,8 @@ def build_payload(metadata: dict, query: str):
         "alert.track": "1",
 
         # search window and job retention settings
-        "dispatch.earliest_time": "-5m",
-        "dispatch.latest_time": "now",
+        "dispatch.earliest_time": metadata.get("earliest_time", DEFAULT_EARLIEST_TIME),
+        "dispatch.latest_time": metadata.get("latest_time", DEFAULT_LATEST_TIME),
         "dispatch.ttl": "2p",
 
         # email action settings for Splunk alert notifications
@@ -166,7 +118,7 @@ def update_saved_search(session, owner: str, app: str, metadata: dict, query: st
 # deployment workflow
 def main():
     # collect all Splunk detection files from the MITRE directory
-    detection_files = sorted(MITRE_ATTACK_DIR.glob("*.spl"))
+    detection_files = list_splunk_files()
     # fail if no detection content exists to deploy
     if not detection_files:
         fail("No .spl files found")
@@ -178,12 +130,17 @@ def main():
 
     for path in detection_files:
         # parse metadata annd SPL query from detection file
-        metadata, query = parse_detection_file(path)
+        metadata, query = parse_splunk_detection(path)
         app = metadata["app"]
         name = metadata["name"]
 
         print(f"[INFO] Processing {path.name} -> alert '{name}'")
         print(f"[DEBUG] App={app} Owner={owner}")
+        print(
+            "[DEBUG] Window="
+            f"{metadata.get('earliest_time', DEFAULT_EARLIEST_TIME)} to "
+            f"{metadata.get('latest_time', DEFAULT_LATEST_TIME)}"
+        )
         print(f"[DEBUG] Query={query[:200]}")
 
         # check whether the saved search already exists in Splunk

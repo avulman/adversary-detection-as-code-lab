@@ -32,13 +32,6 @@ jobs:
         run: py scripts\validate_detection_syntax.py
 
       - name: Run Splunk detection tests
-        env:
-          SPLUNK_BASE_URL: ${{ secrets.SPLUNK_BASE_URL }}
-          SPLUNK_USERNAME: ${{ secrets.SPLUNK_USERNAME }}
-          SPLUNK_PASSWORD: ${{ secrets.SPLUNK_PASSWORD }}
-          SPLUNK_HEC_URL: ${{ secrets.SPLUNK_HEC_URL }}
-          SPLUNK_HEC_TOKEN: ${{ secrets.SPLUNK_HEC_TOKEN }}
-          SPLUNK_TEST_INDEX: detection_test
         run: py scripts\test_splunk_detections.py
 
       - name: Run Suricata detection tests

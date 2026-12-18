@@ -1,0 +1,29 @@
+{
+  "@timestamp": "2026-03-29T23:11:37.920Z",
+  "event": {
+    "dataset": "zeek.conn",
+    "module": "zeek"
+  },
+  "observer": {
+    "name": "SENSOR-NSM"
+  },
+  "log": {
+    "id": {
+      "uid": "CmF0yT6aXr2KjVp8Ns"
+    }
+  },
+  "source": {
+    "ip": "192.168.116.1",
+    "port": 52011
+  },
+  "destination": {
+    "ip": "10.10.10.20",
+    "port": 445
+  },
+  "network": {
+    "transport": "tcp"
+  },
+  "connection": {
+    "state": "SF"
+  }
+}

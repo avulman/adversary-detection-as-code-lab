@@ -3,5 +3,26 @@
   "source": "detection_test_t1059.001_powershell_execution",
   "host": "WIN-ENDPOINT-01",
   "index": "detection_test",
-  "expected_positive_min": 1
+  "fixtures": {
+    "positive/event_001.json": {
+      "origin": "captured",
+      "description": "powershell.exe launched from an interactive PowerShell session (CORP\\Administrator) with '-nop -enc SGVsbG8=' (encoded command). Captured from WIN-ENDPOINT-01 Sysmon and exported from a Splunk search (event time 2026-03-29 UTC). Must match on the ' -enc' pattern.",
+      "modified": false
+    },
+    "positive/event_002.json": {
+      "origin": "synthetic",
+      "description": "Synthetic (hand-built, never observed in the lab): Renamed PowerShell binary C:\\Users\\Public\\updater.exe (OriginalFileName PowerShell.EXE, same SHA256 as the lab's powershell.exe) run from cmd.exe with '-nop -w hidden -c \"IEX (New-Object Net.WebClient).DownloadString(...)\"'. Image does not end in powershell.exe, so it must match through OriginalFileName. Built in the same Splunk export shape as the captured events; parsed fields, Message and _raw agree.",
+      "derived_from": "positive/event_001.json"
+    },
+    "negative/event_001.json": {
+      "origin": "synthetic",
+      "description": "Synthetic (hand-built, never observed in the lab): Plain interactive powershell.exe started from explorer.exe with no arguments. PowerShell is in scope, but nothing on the command line is suspicious, so it must not match. Built in the same Splunk export shape as the captured events; parsed fields, Message and _raw agree.",
+      "derived_from": "positive/event_001.json"
+    },
+    "negative/event_002.json": {
+      "origin": "synthetic",
+      "description": "Synthetic (hand-built, never observed in the lab): Scheduled maintenance script 'powershell.exe -NoProfile -File C:\\scripts\\backup.ps1' run as NT AUTHORITY\\SYSTEM by the Task Scheduler service (svchost.exe -k netsvcs -p -s Schedule). Must not match. Built in the same Splunk export shape as the captured events; parsed fields, Message and _raw agree.",
+      "derived_from": "positive/event_001.json"
+    }
+  }
 }

@@ -1,26 +1,34 @@
-title: T1021.002 SMB Connection in Zeek Conn
-id: 7a8b6b91-b1fb-4ae4-9ec4-d4j9f5a0c808
+title: T1021.002 East-West SMB Connection to Non-DC Host in Zeek Conn
+id: 5a9a8b52-5818-4909-a590-914d6d0117ef
 status: experimental
-description: Detects network connections to TCP port 445 in Zeek conn logs, which may indicate SMB activity associated with remote access, file movement, or lateral movement.
+description: >-
+  Detects TCP connections to port 445 in Zeek conn logs where both the source and the
+  destination are inside the lab internal network (10.10.10.0/24) and the destination is
+  not the domain controller (10.10.10.10). Domain members talk SMB to the DC constantly
+  for SYSVOL, NETLOGON and Group Policy, so that traffic is filtered out. As a result,
+  SMB lateral movement that targets the DC itself is not covered by this rule.
 author: Anton Vulman
 date: 2026-03-29
+modified: 2026-12-17
 references:
   - https://attack.mitre.org/techniques/T1021/002/
 logsource:
   product: zeek
   service: conn
 detection:
-  selection_dataset:
+  selection:
     event.dataset: zeek.conn
-  selection_port:
-    destination.port: 445
-  selection_proto:
     network.transport: tcp
-  condition: selection_dataset and selection_port and selection_proto
+    destination.port: 445
+    source.ip|cidr: 10.10.10.0/24
+    destination.ip|cidr: 10.10.10.0/24
+  filter_domain_controller:
+    destination.ip: 10.10.10.10
+  condition: selection and not filter_domain_controller
 falsepositives:
-  - Legitimate Windows file sharing
-  - Administrative SMB usage
-  - Domain and workstation communications
+  - Legitimate file shares hosted on internal servers other than the DC (add known file servers to a filter)
+  - DC-initiated SMB to domain members (for example Group Policy or management tooling)
+  - Administrative SMB from approved admin hosts (add them to a filter once they are identified)
 level: medium
 tags:
   - attack.lateral-movement

@@ -1,43 +1,55 @@
 from pathlib import Path
+import datetime
 import json
 import os
 import re
 import sys
+import uuid
 
-import requests
 import yaml
 
-# root relative to current file
-ROOT = Path(__file__).resolve().parent.parent
+from detection_common import (
+    ROOT,
+    SO_SIGMA_DIR as SIGMA_DIR,
+    SO_SURICATA_DIR as SURICATA_DIR,
+    SPLUNK_DIR,
+    fail,
+    list_sigma_files,
+    list_splunk_files,
+    list_suricata_files,
+    log,
+    parse_splunk_detection,
+    rel,
+    warn,
+)
+from test_splunk_detections import SplunkSearchError, extract_base_search, parse_base_search
 
-# Sigma, Suricata, Splunk detection directories
-SIGMA_DIR = ROOT / "detections" / "security-onion" / "sigma"
-SURICATA_DIR = ROOT / "detections" / "security-onion" / "suricata"
-SPLUNK_DIR = ROOT / "detections" / "splunk" / "mitre-att&ck"
+"""
+Validates detection syntax.
+
+- Sigma: YAML structure, required keys, a valid UUID id, level, status,
+  date formats and lowercase namespaced tags
+- Suricata: rule structure and required msg/sid/rev options
+- Splunk: metadata, then the SPL is sent to the Splunk REST parser
+
+The Splunk REST step needs SPLUNK_BASE_URL/USERNAME/PASSWORD. Run with
+--offline (or SKIP_SPLUNK_REST=1) to skip only that step when no Splunk
+instance is reachable; it is reported as [SKIP]. Default behaviour is
+unchanged: missing credentials fail the run.
+"""
 
 # Splunk API creds for syntax validation
 SPLUNK_BASE_URL = os.getenv("SPLUNK_BASE_URL", "").rstrip("/")
 SPLUNK_USERNAME = os.getenv("SPLUNK_USERNAME", "")
 SPLUNK_PASSWORD = os.getenv("SPLUNK_PASSWORD", "")
 
-# disable SSL warnings for lab
-requests.packages.urllib3.disable_warnings()
+# skip the Splunk REST parser step (lab is offline)
+OFFLINE = "--offline" in sys.argv[1:] or os.getenv("SKIP_SPLUNK_REST", "").strip().lower() in {"1", "true", "yes"}
 
-
-# failure helper
-def fail(msg: str):
-    print(f"[FAIL] {msg}")
-    sys.exit(1)
-
-
-# log helper
-def log(msg: str):
-    print(f"[INFO] {msg}")
-
-
-# warn helper - non-fatal
-def warn(msg: str):
-    print(f"[WARN] {msg}")
+# allowed Sigma values (Sigma rule specification)
+SIGMA_LEVELS = {"informational", "low", "medium", "high", "critical"}
+SIGMA_STATUSES = {"stable", "test", "experimental", "deprecated", "unsupported"}
+SIGMA_TAG_NAMESPACES = {"attack", "car", "cve", "d3fend", "detection", "stp", "tlp"}
 
 
 # ensure a required directory exists and is valid
@@ -52,7 +64,7 @@ def ensure_exists(path: Path, description: str):
 def validate_sigma_rules():
     ensure_exists(SIGMA_DIR, "Sigma detections directory")
 
-    files = sorted(list(SIGMA_DIR.rglob("*.yml")) + list(SIGMA_DIR.rglob("*.yaml")))
+    files = list_sigma_files()
     if not files:
         warn("No Sigma rules found")
         return
@@ -98,7 +110,50 @@ def validate_sigma_rules():
         if "condition" not in data["detection"]:
             fail(f"Sigma rule detection must include condition: {path.relative_to(ROOT)}")
 
+        validate_sigma_metadata(path, data)
+
         log(f"Sigma syntax OK: {path.relative_to(ROOT)}")
+
+
+# validate Sigma id, level, status, dates and tags against the Sigma specification
+def validate_sigma_metadata(path: Path, data: dict):
+    where = rel(path)
+
+    # id must be a canonical UUID (pySigma rejects anything else)
+    rule_id = data.get("id")
+    try:
+        if not isinstance(rule_id, str) or str(uuid.UUID(rule_id)) != rule_id.lower():
+            raise ValueError
+    except ValueError:
+        fail(f"Sigma id must be a valid UUID in {where}: {rule_id!r}")
+
+    if data.get("level") not in SIGMA_LEVELS:
+        fail(f"Sigma level must be one of {sorted(SIGMA_LEVELS)} in {where}: {data.get('level')!r}")
+
+    if data.get("status") not in SIGMA_STATUSES:
+        fail(f"Sigma status must be one of {sorted(SIGMA_STATUSES)} in {where}: {data.get('status')!r}")
+
+    # dates are YYYY-MM-DD (YAML may already parse them as dates)
+    for key in ("date", "modified"):
+        value = data.get(key)
+        if value is None:
+            continue
+        if isinstance(value, datetime.date):
+            continue
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            fail(f"Sigma {key} must be YYYY-MM-DD in {where}: {value!r}")
+
+    # tags are lowercase namespace.value strings, with at least one ATT&CK technique
+    tags = data.get("tags")
+    if not isinstance(tags, list) or not tags:
+        fail(f"Sigma rule must have a non-empty tags list in {where}")
+    for tag in tags:
+        if not isinstance(tag, str) or tag != tag.lower() or not re.fullmatch(r"[a-z0-9]+\.[a-z0-9._\-]+", tag):
+            fail(f"Sigma tag must be lowercase 'namespace.value' in {where}: {tag!r}")
+        if tag.split(".", 1)[0] not in SIGMA_TAG_NAMESPACES:
+            fail(f"Sigma tag uses an unknown namespace in {where}: {tag!r}")
+    if not any(re.fullmatch(r"attack\.t\d{4}(\.\d{3})?", tag) for tag in tags):
+        fail(f"Sigma rule needs an attack.tXXXX technique tag in {where}")
 
 
 # parse Suricata rule options into key-value pairs
@@ -122,7 +177,7 @@ def parse_suricata_options(options_text: str) -> dict[str, str]:
 def validate_suricata_rules():
     ensure_exists(SURICATA_DIR, "Suricata detections directory")
 
-    files = sorted(SURICATA_DIR.glob("*.rules"))
+    files = list_suricata_files()
     if not files:
         warn("No Suricata rules found")
         return
@@ -179,44 +234,13 @@ def validate_suricata_rules():
         log(f"Suricata syntax OK: {path.relative_to(ROOT)}")
 
 
-# parse Splunk detection file into metadata + query
-def parse_splunk_detection(path: Path) -> tuple[dict, str]:
-    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-    metadata = {}
-    query_lines = []
-
-    for line in lines:
-        if line.startswith("# ") and ":" in line:
-            key, value = line[2:].split(":", 1)
-            metadata[key.strip().lower()] = value.strip()
-        else:
-            query_lines.append(line)
-
-    query = "\n".join(query_lines).strip()
-
-    required = [
-        "name",
-        "mitre",
-        "description",
-        "app",
-        "cron_schedule",
-        "disabled",
-        "email_subject",
-        "email_message",
-    ]
-
-    missing = [k for k in required if k not in metadata]
-    if missing:
-        fail(f"{path.relative_to(ROOT)} missing metadata keys: {', '.join(missing)}")
-
-    if not query:
-        fail(f"{path.relative_to(ROOT)} has an empty search query")
-
-    return metadata, query
-
-
 # validate Splunk query syntax using Splunk REST API parser
 def splunk_parse_search(query: str, path: Path):
+    import requests
+
+    # disable SSL warnings for lab
+    requests.packages.urllib3.disable_warnings()
+
     if not SPLUNK_BASE_URL or not SPLUNK_USERNAME or not SPLUNK_PASSWORD:
         fail(
             "Missing SPLUNK_BASE_URL, SPLUNK_USERNAME, or SPLUNK_PASSWORD "
@@ -275,7 +299,7 @@ def splunk_parse_search(query: str, path: Path):
 def validate_splunk_rules():
     ensure_exists(SPLUNK_DIR, "Splunk detections directory")
 
-    files = sorted(SPLUNK_DIR.glob("*.spl"))
+    files = list_splunk_files()
     if not files:
         warn("No Splunk rules found")
         return
@@ -287,7 +311,18 @@ def validate_splunk_rules():
         if not metadata["mitre"].upper().startswith("T"):
             fail(f"Invalid MITRE value in {path.relative_to(ROOT)}: {metadata['mitre']}")
 
-        # validate SPL syntax via Splunk API
+        # validate SPL syntax via Splunk API, unless running offline
+        if OFFLINE:
+            # still parse the base search with the local evaluator's parser
+            try:
+                parse_base_search(extract_base_search(query))
+            except SplunkSearchError as e:
+                fail(f"Local base-search parse failed for {path.relative_to(ROOT)}: {e}")
+            print(
+                f"[SKIP] Splunk REST parser validation skipped for {path.relative_to(ROOT)} "
+                "(--offline / SKIP_SPLUNK_REST=1); metadata and local base-search parse checked only"
+            )
+            continue
         splunk_parse_search(query, path)
         log(f"Splunk syntax OK: {path.relative_to(ROOT)}")
 

@@ -1,0 +1,20 @@
+{
+  "fixtures": {
+    "positive/event_001.json": {
+      "origin": "synthetic",
+      "description": "Synthetic (hand-built, never observed in the lab) Security Onion zeek.conn document: ATTACKER 10.10.10.50 to WIN-ENDPOINT-01 10.10.10.20 on tcp/3389 (the validation scenario's RDP connection to the endpoint). East-west, so it must match. Field names follow Security Onion's Zeek conn mapping (event.dataset zeek.conn, source/destination ip and port, network.transport, log.id.uid, connection.state); values are invented. The original fixture was a 3-field copy of the rule and has been replaced."
+    },
+    "positive/event_002.json": {
+      "origin": "synthetic",
+      "description": "Synthetic (hand-built, never observed in the lab) Security Onion zeek.conn document: WIN-ENDPOINT-01 10.10.10.20 to CORP-DC-01 10.10.10.10 on tcp/3389. Workstation-to-DC RDP is east-west, so it must match."
+    },
+    "negative/event_001.json": {
+      "origin": "synthetic",
+      "description": "Synthetic (hand-built, never observed in the lab) Security Onion zeek.conn document: Management network host 192.168.116.1 to WIN-ENDPOINT-01 10.10.10.20 on tcp/3389. The source is outside 10.10.10.0/24, so it must not match."
+    },
+    "negative/event_002.json": {
+      "origin": "synthetic",
+      "description": "Synthetic (hand-built, never observed in the lab) Security Onion zeek.conn document: WIN-ENDPOINT-01 10.10.10.20 to external address 203.0.113.25 (TEST-NET-3) on tcp/3389, unanswered (S0). The destination is outside 10.10.10.0/24, so it must not match."
+    }
+  }
+}

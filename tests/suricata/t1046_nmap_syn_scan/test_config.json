@@ -1,4 +1,17 @@
 {
   "expected_sid": 1000001,
-  "expected_alert_min": 1
+  "expected_alert_min": 1,
+  "pcaps": {
+    "positive/nmap_syn_scan.pcap": {
+      "origin": "captured",
+      "status": "withheld",
+      "description": "Lab capture (alerts 2026-03-30 22:34-22:40 UTC) of an Nmap SYN scan from ATTACKER 10.10.10.50, mostly against WIN-ENDPOINT-01 10.10.10.20. Withheld from the public repository because it contains lab network traffic; replay is skipped when the file is absent."
+    }
+  },
+  "last_verified": {
+    "date": "2026-12-17",
+    "suricata_version": "7.0.15",
+    "alerts": 10,
+    "note": "Replayed against the captured PCAP before it was withheld from the repo. Rev 1 also produced 10 thresholded alerts. Without the threshold, rev 2 matches 131,228 packets (all from 10.10.10.50) and rev 1 matched 131,251; the 23 extra rev 1 matches were ordinary OS SYNs from 10.10.10.20 to 10.10.10.30 and 10.10.10.10."
+  }
 }

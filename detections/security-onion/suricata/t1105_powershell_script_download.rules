@@ -1,0 +1,1 @@
+alert http $HOME_NET any -> any any (msg:"T1105 PowerShell Script (.ps1) Download over HTTP"; flow:established,to_server; http.method; content:"GET"; http.uri; content:".ps1"; nocase; pcre:"/\.ps1(?:\?|$)/i"; classtype:trojan-activity; sid:1000007; rev:1;)

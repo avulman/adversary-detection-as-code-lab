@@ -1,0 +1,17 @@
+{
+  "expected_sid": 1000007,
+  "expected_alert_min": 1,
+  "pcaps": {
+    "positive/powershell_download.pcap": {
+      "origin": "captured",
+      "status": "withheld",
+      "description": "Lab capture (2026-03-31 00:17 UTC) of 'GET /test.ps1' from WIN-ENDPOINT-01 10.10.10.20 to 10.10.10.50:80 with User-Agent WindowsPowerShell/5.1.26100.7920. Withheld from the public repository because it contains lab network traffic; replay is skipped when the file is absent."
+    }
+  },
+  "last_verified": {
+    "date": "2026-12-17",
+    "suricata_version": "7.0.15",
+    "alerts": 1,
+    "note": "Replayed against the captured PCAP before it was withheld from the repo. The previous rule (sid 1000005) also produced 1 alert."
+  }
+}
