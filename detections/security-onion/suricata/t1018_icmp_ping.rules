@@ -1,0 +1,1 @@
+alert icmp any any -> $HOME_NET any (msg:"T1018 ICMP Echo Request to Internal Host"; itype:8; threshold:type limit, track by_src, count 1, seconds 60; classtype:misc-activity; sid:1000006; rev:1;)

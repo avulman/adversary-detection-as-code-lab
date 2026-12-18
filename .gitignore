@@ -32,5 +32,7 @@ test-results/
 *.tmp
 *.bak
 
-# local lab packet captures
+# packet captures are excluded intentionally, for security: they contain the
+# lab's real network activity. Replay results are recorded in
+# tests/suricata/<rule>/test_config.json instead.
 *.pcap

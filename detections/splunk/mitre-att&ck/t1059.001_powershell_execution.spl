@@ -1,13 +1,15 @@
-# name: T1059.001 PowerShell Execution
+# name: T1059.001 Suspicious PowerShell Command Line
 # mitre: T1059.001
-# description: Detect suspicious PowerShell execution patterns
+# description: Sysmon EventCode 1 process creation of Windows PowerShell or PowerShell 7 (matched by Image or OriginalFileName so renamed copies are caught) whose command line contains an encoded-command flag, a hidden window, an execution-policy bypass, FromBase64String, a WebClient download or Invoke-Expression/IEX, excluding processes launched by splunkd.exe
 # app: search
 # cron_schedule: */5 * * * *
 # disabled: 0
 # email_to: ${ALERT_EMAIL_TO}
-# email_subject: Splunk Alert - T1059.001 PowerShell Execution
-# email_message: PowerShell execution detected
+# email_subject: Splunk Alert - T1059.001 Suspicious PowerShell Command Line
+# email_message: PowerShell was launched with an encoded, hidden, policy-bypass or download-and-execute command line.
 
-index=sysmon EventCode=1 Image="*powershell.exe" AND ParentImage!="*splunkd.exe"
-| table _time host User ParentImage Image CommandLine
+index=sysmon EventCode=1 (Image="*\\powershell.exe" OR Image="*\\pwsh.exe" OR OriginalFileName="PowerShell.EXE" OR OriginalFileName="pwsh.dll")
+(CommandLine="* -e *" OR CommandLine="* -ec *" OR CommandLine="* -enc*" OR CommandLine="*-EncodedCommand*" OR CommandLine="*-w hidden*" OR CommandLine="*-WindowStyle Hidden*" OR CommandLine="*-ep bypass*" OR CommandLine="*-ExecutionPolicy Bypass*" OR CommandLine="*FromBase64String*" OR CommandLine="*DownloadString*" OR CommandLine="*DownloadFile*" OR CommandLine="*Net.WebClient*" OR CommandLine="*Invoke-Expression*" OR CommandLine="*IEX*")
+ParentImage!="*\\splunkd.exe"
+| table _time host User ParentImage Image OriginalFileName CommandLine
 | sort - _time

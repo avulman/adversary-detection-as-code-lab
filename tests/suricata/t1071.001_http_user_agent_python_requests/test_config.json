@@ -1,4 +1,17 @@
 {
   "expected_sid": 1000004,
-  "expected_alert_min": 1
+  "expected_alert_min": 1,
+  "pcaps": {
+    "positive/http_user_agent_python_requests.pcap": {
+      "origin": "captured",
+      "status": "withheld",
+      "description": "Lab capture (2026-03-31 00:30 UTC) of 'GET /test' from WIN-ENDPOINT-01 10.10.10.20 to 10.10.10.50:80 with User-Agent python-requests/2.31.0. Withheld from the public repository because it contains lab network traffic; replay is skipped when the file is absent."
+    }
+  },
+  "last_verified": {
+    "date": "2026-12-17",
+    "suricata_version": "7.0.15",
+    "alerts": 1,
+    "note": "Replayed against the captured PCAP before it was withheld from the repo. Rule unchanged in this revision."
+  }
 }

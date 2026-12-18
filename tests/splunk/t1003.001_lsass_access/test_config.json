@@ -3,5 +3,22 @@
   "source": "detection_test_t1003.001_lsass_access",
   "host": "WIN-ENDPOINT-01",
   "index": "detection_test",
-  "expected_positive_min": 1
+  "fixtures": {
+    "positive/event_001.json": {
+      "origin": "synthetic",
+      "description": "Synthetic (hand-built, never observed in the lab): Mimikatz-style sekurlsa access to lsass.exe: SourceImage C:\\Users\\Public\\mimikatz.exe, GrantedAccess 0x1010 (PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ), SourceUser CORP\\Administrator, CallTrace through the mimikatz image. Must match. Built in the same Splunk export shape as the captured events; parsed fields, Message and _raw agree.",
+      "derived_from": "negative/event_001.json"
+    },
+    "negative/event_001.json": {
+      "origin": "captured",
+      "description": "Benign svchost.exe (lsm.dll RPC path) opening lsass.exe with GrantedAccess 0x1000 (PROCESS_QUERY_LIMITED_INFORMATION only). Captured from WIN-ENDPOINT-01 Sysmon and exported from a Splunk search (event time 2026-03-30 00:08 UTC). Must not match: 0x1000 does not include PROCESS_VM_READ.",
+      "modified": true,
+      "modification_note": "The previously committed copy (as tests/splunk/t1003.001_lsass_access/positive/event_001.json) had been hand-edited: the parsed SourceImage was changed from C:\\WINDOWS\\system32\\svchost.exe to C:\\Users\\Public\\mimikatz.exe and the parsed GrantedAccess from 0x1000 to 0x1010, while _raw and Message still showed the original values. Those two parsed fields were restored to match _raw/Message; nothing else was changed. The genuine event is benign, so it was moved from positive to negative."
+    },
+    "negative/event_002.json": {
+      "origin": "synthetic",
+      "description": "Synthetic (hand-built, never observed in the lab): Microsoft Defender MsMpEng.exe running from C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.25010.11-0\\ opening lsass.exe with GrantedAccess 0x1010 as NT AUTHORITY\\SYSTEM. The mask is in the detection list, but the caller is on the full-path allowlist, so it must not match. Built in the same Splunk export shape as the captured events; parsed fields, Message and _raw agree.",
+      "derived_from": "negative/event_001.json"
+    }
+  }
 }

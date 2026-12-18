@@ -2,10 +2,21 @@ from pathlib import Path
 import json
 import os
 import re
-import sys
 from urllib.parse import quote
 
 from playwright.sync_api import sync_playwright, Page, BrowserContext, Locator
+
+from detection_common import (
+    ROOT,
+    STATE_DIR,
+    STATE_FILE,
+    collect_security_onion_repo_rules,
+    diff_security_onion_rules,
+    extract_sid,
+    fail,
+    load_state as load_state_file,
+    log,
+)
 
 """
 Automates full lifecycle management of Security Onion detections.
@@ -14,18 +25,6 @@ Automates full lifecycle management of Security Onion detections.
 - Creates, updates, and deletes detections via UI automation
 - Ensures consistency using state tracking
 """
-
-# project root relative to this files location
-ROOT = Path(__file__).resolve().parent.parent
-
-# Security Onion base and Suricata/Sigma directories
-SO_BASE_DIR = ROOT / "detections" / "security-onion"
-SO_SURICATA_DIR = SO_BASE_DIR / "suricata"
-SO_SIGMA_DIR = SO_BASE_DIR / "sigma"
-
-# state file directory
-STATE_DIR = ROOT / "state"
-STATE_FILE = STATE_DIR / "securityonion_rule_state.json"
 
 # Security Onion NDR credentials
 SO_UI_URL = os.getenv("SO_UI_URL", "").strip().rstrip("/")
@@ -36,20 +35,6 @@ SO_UI_PASSWORD = os.getenv("SO_UI_PASSWORD", "").strip()
 SHORT_WAIT_MS = 1500
 MEDIUM_WAIT_MS = 3000
 LONG_WAIT_MS = 5000
-
-# SecurityOnion support for Suricata and Sigma rules
-ALLOWED_STATE_ENGINES = {"suricata", "sigma"}
-
-
-# fail function
-def fail(msg: str):
-    print(f"[FAIL] {msg}")
-    sys.exit(1)
-
-
-# debug function
-def log(msg: str):
-    print(f"[INFO] {msg}")
 
 
 # capture full HTML content of Playwright page - full DOM snapshot
@@ -82,11 +67,6 @@ def print_page_debug(page: Page, label: str):
             print("[DEBUG] Visible page text is empty")
     except Exception as e:
         print(f"[DEBUG] Could not read visible page text: {e}")
-
-
-# normalize rule comparison by collapsing whitespaces
-def normalize_rule_for_compare(content: str) -> str:
-    return " ".join(content.split())
 
 
 # remove leading and trailing whitespace from rule content
@@ -124,63 +104,9 @@ def ensure_state_dir():
 
 
 def load_state() -> dict:
-    # ensure state directory and files exist 
+    # ensure state directory exists, then load and validate the state file
     ensure_state_dir()
-
-    if not STATE_FILE.exists():
-        return {"suricata": {}, "sigma": {}}
-
-    if not STATE_FILE.is_file():
-        fail(
-            "state/securityonion_rule_state.json exists but is not a file. "
-            "It must be a JSON file, not a directory."
-        )
-
-    # read and parse the JSON state file
-    try:
-        raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as e:
-        fail(f"State file is not valid JSON: {e}")
-    except Exception as e:
-        fail(f"Unable to read state file: {e}")
-
-    # ensure top-level structure is a dictionary/object
-    if not isinstance(raw, dict):
-        fail("State file must contain a top-level JSON object")
-
-    # silently remove old "zeek" key
-    if "zeek" in raw:
-        raw.pop("zeek", None)
-
-    # ensure expected engines exist (suricata, sigma)
-    for engine in ALLOWED_STATE_ENGINES:
-        raw.setdefault(engine, {})
-
-    # verify that no unsupported top-level key exists
-    extra_keys = set(raw.keys()) - ALLOWED_STATE_ENGINES
-    if extra_keys:
-        fail(
-            "State file contains unsupported top-level keys: "
-            + ", ".join(sorted(extra_keys))
-        )
-
-    # validate each engine section and its entries
-    for engine, entries in raw.items():
-        # each engine section must be a dictionary mapping rule names > rule content
-        if not isinstance(entries, dict):
-            fail(f"State section '{engine}' must be an object")
-        for name, content in entries.items():
-            # validate rule name must be a string and not empty/whitespace
-            if not isinstance(name, str) or not name.strip():
-                fail(f"Invalid rule name found in state section '{engine}'")
-            # validate content name is also string and not empty/whitespace
-            if not isinstance(content, str) or not content.strip():
-                fail(
-                    f"State entry '{engine}:{name}' must contain a non-empty rule string"
-                )
-
-    # return validated and normalized state object
-    return raw
+    return load_state_file()
 
 
 # save state file to locally compare new pushes to state
@@ -224,93 +150,15 @@ def parse_sigma_rule(name: str, content: str) -> dict:
 
 
 # collect the current state of rules from the repository
+# keys are rule file names, values are stripped rule content
 def collect_repo_state() -> dict:
-    repo_state = {
-        "suricata": {},
-        "sigma": {},
-    }
-
-    # load Suricata rules from repo directory
-    if SO_SURICATA_DIR.exists():
-        if not SO_SURICATA_DIR.is_dir():
-            fail("detections/security-onion/suricata must be a directory")
-        # iterate all .rules files
-        for path in sorted(SO_SURICATA_DIR.glob("*.rules")):
-            content = path.read_text(encoding="utf-8", errors="ignore").strip()
-            if not content:
-                fail(f"{path.relative_to(ROOT)} is empty")
-            # store normalized rule content
-            repo_state["suricata"][path.name] = clean_rule_content(content)
-
-    # load Sigma rules recursively
-    if SO_SIGMA_DIR.exists():
-        if not SO_SIGMA_DIR.is_dir():
-            fail("detections/security-onion/sigma must be a directory")
-
-        sigma_files = sorted(list(SO_SIGMA_DIR.rglob("*.yml")) + list(SO_SIGMA_DIR.rglob("*.yaml")))
-        for path in sigma_files:
-            content = path.read_text(encoding="utf-8", errors="ignore").strip()
-            if not content:
-                fail(f"{path.relative_to(ROOT)} is empty")
-            # use relative path as identifier to preserve folder structure
-            relative_name = path.relative_to(SO_SIGMA_DIR).as_posix()
-            repo_state["sigma"][relative_name] = clean_rule_content(content)
-
-    return repo_state
+    return collect_security_onion_repo_rules()
 
 
 # compare repo state vs saved (deployed state)
+# each change carries new_content/old_content (stripped) for the UI steps
 def build_repo_state_changes(repo_state: dict, saved_state: dict) -> list[dict]:
-    changes = []
-
-    for engine in sorted(ALLOWED_STATE_ENGINES):
-        repo_rules = repo_state.get(engine, {})
-        state_rules = saved_state.get(engine, {})
-
-        repo_names = set(repo_rules.keys())
-        state_names = set(state_rules.keys())
-
-        # new rules > CREATE
-        for name in sorted(repo_names - state_names):
-            changes.append(
-                {
-                    "engine": engine,
-                    "action": "create",
-                    "name": name,
-                    "new_content": repo_rules[name],
-                    "old_content": None,
-                }
-            )
-
-        # removed rules > DELETE
-        for name in sorted(state_names - repo_names):
-            changes.append(
-                {
-                    "engine": engine,
-                    "action": "delete",
-                    "name": name,
-                    "new_content": None,
-                    "old_content": state_rules[name],
-                }
-            )
-
-        # modified rules > UPDATE
-        for name in sorted(repo_names & state_names):
-            repo_content = normalize_rule_for_compare(repo_rules[name])
-            state_content = normalize_rule_for_compare(state_rules[name])
-            # compare normalized content (ignore whitespace differences)
-            if repo_content != state_content:
-                changes.append(
-                    {
-                        "engine": engine,
-                        "action": "update",
-                        "name": name,
-                        "new_content": repo_rules[name],
-                        "old_content": state_rules[name],
-                    }
-                )
-
-    return changes
+    return diff_security_onion_rules(repo_state, saved_state)
 
 
 # perform login to Security Onion UI via Playwright automation
@@ -642,12 +490,6 @@ def verify_rule_present_in_ui(page: Page, rule: dict):
 
     go_to_detections(page)
     print(f"[PASS] Verified detection exists in UI for {rule['name']}")
-
-
-# SID getter
-def extract_sid(content: str) -> str | None:
-    match = re.search(r"\bsid\s*:\s*(\d+)\b", content, re.IGNORECASE)
-    return match.group(1) if match else None
 
 
 # validate Suricata SIDs for missing, duplicate, or collisions in deployed vs repo state

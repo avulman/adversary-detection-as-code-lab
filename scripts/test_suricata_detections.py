@@ -1,158 +1,227 @@
 from pathlib import Path
 import json
+import os
+import re
 import subprocess
-import sys
 import tempfile
-import shutil
 
-# root path relative to current file
-ROOT = Path(__file__).resolve().parent.parent
+from detection_common import (
+    SO_SURICATA_DIR,
+    SURICATA_TESTS_DIR,
+    extract_sid,
+    fail,
+    list_suricata_files,
+    load_test_config,
+    log,
+    rel,
+    validate_pcap_manifest,
+)
 
-# Suricata detections file
-SURICATA_RULES_DIR = ROOT / "detections" / "security-onion" / "suricata"
+"""
+Tests Suricata rules.
 
-# Suricata tests directory
-TESTS_DIR = ROOT / "tests" / "suricata"
+For every rule:
+- the rule's sid must equal expected_sid in its test_config.json
+- the rule is load-tested with `suricata -T` (it must parse and load)
+- PCAPs declared in the "pcaps" manifest are replayed if they are on disk:
+  positive PCAPs must raise at least expected_alert_min alerts for the sid
+  in total, negative PCAPs must raise none
+
+PCAPs are withheld from the repository because they reveal lab network
+activity. When none are on disk, replay is reported as [SKIP] together with
+the recorded last_verified result; that is not a failure.
+"""
+
+# Npcap provides wpcap.dll, which the Windows Suricata build needs to start
+NPCAP_DIR = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "Npcap"
 
 
-# fail function
-def fail(msg: str):
-    print(f"[FAIL] {msg}")
-    sys.exit(1)
+# subprocess environment with Npcap on PATH when it exists
+def suricata_env() -> dict:
+    env = os.environ.copy()
+    if NPCAP_DIR.is_dir():
+        env["PATH"] = str(NPCAP_DIR) + os.pathsep + env.get("PATH", "")
+    return env
 
 
-# log function
-def log(msg: str):
-    print(f"[INFO] {msg}")
+def run_suricata(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["suricata", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=suricata_env(),
+    )
 
 
-# runs command to ensure Suricata is installed
+# runs command to ensure Suricata is installed and starts
 def check_suricata_installed():
     try:
-        subprocess.run(["suricata", "-V"], capture_output=True, check=True)
-    except Exception:
-        fail("Suricata is not installed or not in PATH on runner")
+        result = run_suricata(["-V"])
+    except OSError as e:
+        fail(f"Suricata is not installed or not in PATH on runner: {e}")
+    if result.returncode != 0:
+        fail(f"Suricata did not start (is Npcap installed?): {(result.stderr or result.stdout).strip()}")
+    log(result.stdout.strip().splitlines()[-1] if result.stdout.strip() else "Suricata found")
 
 
-# load the test configuration
-def load_test_config(rule_stem: str) -> dict:
-    # test path
-    config_path = TESTS_DIR / rule_stem / "test_config.json"
-
-    if not config_path.exists():
-        fail(f"Missing test_config.json for {rule_stem}")
-
-    return json.loads(config_path.read_text())
+# combined stdout/stderr, trimmed for error messages
+def suricata_output(result: subprocess.CompletedProcess) -> str:
+    return ((result.stdout or "") + (result.stderr or "")).strip()[-2000:]
 
 
-# takes a Suricata rule and replays one or more PCAP files against it in
-# isolate environment. parses eve.json as output and counts alerts matching the
-# expected SID
-def run_suricata_test(rule_file: Path, test_dir: Path):
+# load-test one rule file; returns a problem message or None
+def load_test_rule(rule_file: Path, tmp_path: Path) -> str | None:
+    log_dir = tmp_path / "load_test"
+    log_dir.mkdir()
+    result = run_suricata(["-T", "-v", "--init-errors-fatal", "-S", str(rule_file), "-l", str(log_dir)])
+    output = suricata_output(result)
+
+    if result.returncode != 0:
+        return f"{rule_file.name} failed Suricata load test:\n{output}"
+
+    # Suricata reports "N rules successfully loaded, M rules failed"
+    match = re.search(r"(\d+) rules successfully loaded, (\d+) rules failed", output)
+    if match and (int(match.group(1)) < 1 or int(match.group(2)) > 0):
+        return f"{rule_file.name} did not load cleanly: {match.group(0)}"
+
+    log(f"{rule_file.name} loaded in Suricata" + (f" ({match.group(0)})" if match else ""))
+    return None
+
+
+# replay one PCAP and count alerts for the sid
+def replay_pcap(rule_file: Path, pcap: Path, log_dir: Path, sid: int) -> tuple[int | None, str]:
+    log_dir.mkdir(parents=True)
+    result = run_suricata([
+        "-r", str(pcap),            # read packets from PCAP
+        "-S", str(rule_file),       # use only the rule under test
+        "-l", str(log_dir),         # write logs into an isolated directory
+        "--init-errors-fatal",      # fail on init issues
+    ])
+    if result.returncode != 0:
+        return None, suricata_output(result)
+
+    eve_file = log_dir / "eve.json"
+    if not eve_file.exists():
+        return None, "Suricata did not produce eve.json"
+
+    alerts = 0
+    with eve_file.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            # count only alerts generated by the expected SID for this rule
+            if event.get("event_type") == "alert" and event.get("alert", {}).get("signature_id") == sid:
+                alerts += 1
+    return alerts, ""
+
+
+# test one rule; returns a list of problems
+def run_suricata_test(rule_file: Path) -> list[str]:
+    problems = []
     rule_stem = rule_file.stem
-    config = load_test_config(rule_stem)
+    test_dir = SURICATA_TESTS_DIR / rule_stem
+    config_where = rel(test_dir / "test_config.json")
 
-    # expected values
-    expected_sid = int(config["expected_sid"])
-    expected_min = int(config.get("expected_alert_min", 1))
+    if not test_dir.is_dir():
+        return [f"Missing test directory for {rule_file.name}: {rel(test_dir)}"]
 
-    # pull positive PCAP files
-    pcap_dir = test_dir / "positive"
-    pcaps = list(pcap_dir.glob("*.pcap"))
+    config = load_test_config(test_dir / "test_config.json", problems)
+    if config is None:
+        return problems
 
-    if not pcaps:
-        fail(f"No pcap files found for {rule_stem}")
+    # the config must test the sid the rule actually has
+    rule_sid = extract_sid(rule_file.read_text(encoding="utf-8"))
+    try:
+        expected_sid = int(config["expected_sid"])
+        expected_min = int(config.get("expected_alert_min", 1))
+    except (KeyError, TypeError, ValueError):
+        return problems + [f"{config_where} needs an integer expected_sid (and integer expected_alert_min if set)"]
+    if rule_sid is None or int(rule_sid) != expected_sid:
+        problems.append(f"{rule_file.name} has sid:{rule_sid} but {config_where} expects {expected_sid}")
+    if expected_min < 1:
+        problems.append(f"{config_where}: expected_alert_min must be at least 1")
 
-    # temp working dir
+    pcaps = validate_pcap_manifest(test_dir, config, problems)
+
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
 
-        rules_file = tmp_path / "test.rules"
-        rules_file.write_text(rule_file.read_text())
+        problem = load_test_rule(rule_file, tmp_path)
+        if problem:
+            return problems + [problem]
 
-        eve_file = tmp_path / "eve.json"
+        present = [p for p in pcaps if p["present"]]
+        if not present:
+            describe_withheld(rule_stem, config, expected_min, problems)
+            return problems
 
-        # run Suricata rule against PCAPs
-        for pcap in pcaps:
-            log(f"Running Suricata on {pcap.name} for {rule_stem}")
+        positive_alerts = 0
+        replayed_positive = False
+        for index, pcap in enumerate(present):
+            alerts, error = replay_pcap(rule_file, pcap["path"], tmp_path / f"replay_{index}", expected_sid)
+            if alerts is None:
+                problems.append(f"Suricata failed replaying {rel(pcap['path'])}:\n{error}")
+                continue
+            log(f"{rule_stem}: {pcap['key']} ({pcap.get('origin', '?')}) -> {alerts} alert(s) for sid {expected_sid}")
+            if pcap["kind"] == "positive":
+                positive_alerts += alerts
+                replayed_positive = True
+            elif alerts:
+                problems.append(f"{rule_stem} raised {alerts} alert(s) on negative pcap {pcap['key']}")
 
-            cmd = [
-                "suricata",            # initiates Suricata if on system PATH
-                "-r", str(pcap),       # read packets from PCAP
-                "-S", str(rules_file), # use only the temporary test rule file
-                "-l", str(tmp_path),   # write logs/outputs into the temp directory
-                "--init-errors-fatal", # fail on init issues
-            ]
+        if replayed_positive:
+            if positive_alerts < expected_min:
+                problems.append(f"{rule_stem} failed: expected >= {expected_min} alerts, got {positive_alerts}")
+            else:
+                print(f"[PASS] {rule_stem} replay: {positive_alerts} alert(s) (expected >= {expected_min})")
 
-            result = subprocess.run(cmd, capture_output=True, text=True)
+    return problems
 
-            if result.returncode != 0:
-                fail(f"Suricata failed:\n{result.stderr}")
 
-        if not eve_file.exists():
-            fail("Suricata did not produce eve.json")
+# explain a skipped replay with the recorded last_verified result
+def describe_withheld(rule_stem: str, config: dict, expected_min: int, problems: list):
+    last = config.get("last_verified")
+    if not isinstance(last, dict):
+        print(f"[SKIP] {rule_stem}: PCAPs withheld from the repo; replay skipped (no last_verified record)")
+        return
 
-        alerts = 0
+    date = last.get("date")
+    alerts = last.get("alerts")
+    if not isinstance(date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        problems.append(f"{rule_stem}: last_verified.date must be YYYY-MM-DD")
+    if not isinstance(alerts, int) or isinstance(alerts, bool):
+        problems.append(f"{rule_stem}: last_verified.alerts must be an integer")
+    elif alerts < expected_min:
+        problems.append(f"{rule_stem}: last_verified.alerts ({alerts}) is below expected_alert_min ({expected_min})")
 
-        # parse eve.json line-by-line
-        with eve_file.open() as f:
-            for line in f:
-                try:
-                    event = json.loads(line)
-                except:
-                    continue
-
-                # only alert events are relevant for rule validation
-                if event.get("event_type") != "alert":
-                    continue
-
-                # count only alerts generated by the expected SID for this rule
-                alert = event.get("alert", {})
-                if alert.get("signature_id") == expected_sid:
-                    alerts += 1
-
-        log(f"{rule_stem} produced {alerts} alerts (expected >= {expected_min})")
-
-        if alerts < expected_min:
-            fail(f"{rule_stem} failed: expected >= {expected_min}, got {alerts}")
-
-        log(f"{rule_stem} passed")
+    print(
+        f"[SKIP] {rule_stem}: PCAPs withheld from the repo; replay skipped. "
+        f"Last verified {date} with Suricata {last.get('suricata_version', '?')}: {alerts} alert(s)"
+    )
 
 
 def main():
     check_suricata_installed()
 
-    if not SURICATA_RULES_DIR.exists():
+    if not SO_SURICATA_DIR.is_dir():
         fail("Suricata rules directory missing")
 
-    # iterate through each Suricata rule file in the repo
-    for rule_file in SURICATA_RULES_DIR.glob("*.rules"):
-        test_dir = TESTS_DIR / rule_file.stem
+    rule_files = list_suricata_files()
+    if not rule_files:
+        fail("No Suricata rules found")
 
-        # verify rules have a matching test directory
-        if not test_dir.exists():
-            fail(
-                f"Missing test directory for {rule_file.name}: "
-                f"{test_dir.relative_to(ROOT)}"
-            )
+    problems = []
+    for rule_file in rule_files:
+        problems.extend(run_suricata_test(rule_file))
 
-        # each test directory must contain a test_config.json file
-        if not test_dir.is_dir():
-            fail(
-                f"Test path for {rule_file.name} is not a directory: "
-                f"{test_dir.relative_to(ROOT)}"
-            )
-
-        # each test directory must contain a test_config.json file
-        config_path = test_dir / "test_config.json"
-        if not config_path.exists():
-            fail(
-                f"Missing test_config.json for {rule_file.name}: "
-                f"{config_path.relative_to(ROOT)}"
-            )
-
-        # execute isolated Suricata rule test for current detection
-        run_suricata_test(rule_file, test_dir)
+    if problems:
+        for problem in problems:
+            print(f"[FAIL] {problem}")
+        fail(f"Suricata detection tests found {len(problems)} problem(s)")
 
     print("[PASS] Suricata detection tests passed")
 

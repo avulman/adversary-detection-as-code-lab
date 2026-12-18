@@ -4,6 +4,8 @@ This document describes the underlying environment used to support detection eng
 
 Unlike the README, which focuses on workflow and outcomes, this document focuses on **how the lab is built and how systems interact**.
 
+**Status:** the lab has been decommissioned and is offline. This document describes the environment as it ran during live validation in March 2026. The addresses below are lab-internal and no longer in use.
+
 ---
 
 ## Overview

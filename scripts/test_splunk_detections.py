@@ -1,507 +1,379 @@
 from pathlib import Path
 import json
-import fnmatch
 import re
-import sys
 
-# root relative to current file
-ROOT = Path(__file__).resolve().parent.parent
-
-# mitre-att&ck SPL detection directory
-SPLUNK_DIR = ROOT / "detections" / "splunk" / "mitre-att&ck"
-# Splunk tests directory
-TESTS_DIR = ROOT / "tests" / "splunk"
-
+from detection_common import (
+    SPLUNK_DIR,
+    SPLUNK_TESTS_DIR,
+    fail,
+    list_splunk_files,
+    load_test_config,
+    log,
+    parse_splunk_detection,
+    rel,
+    validate_fixture_manifest,
+)
 
 """
-Builds a query engine for Splunk base searches to validate locally. 
-Starts by extracting base search, normalizing it (removing index=..., 
-standardizing operators, and cleaning spacing).
-Then, tokenizes the string into meaningful pieces (fields, operators, values,
-parentheses, AND/OR), as Splunk implies AND between conditions.
-Next, tokens turn into an AST (Abstract Syntax Tree), using a recursive parser
-that respects operator precedence (NOT > AND > OR). Each node in the AST represents either
-a comparison (field=value), or a logical operation.
-Finally, it evaluates the AST against each test event, pulling values
-from the event, applying wildcard matching, and recursively computing whether the full
-condition is true. 
+Tests Splunk detections offline against JSON fixture events.
+
+The base search (everything before the first unquoted pipe) is parsed with
+the same rules as Splunk's `search` command and evaluated against each
+fixture. Commands after the pipe (table, sort, ...) are not evaluated.
+
+Supported search syntax:
+- field=value and field!=value comparisons; `index=` terms are ignored
+  because fixtures are not stored in an index
+- implicit AND between terms, explicit AND, OR, NOT and parentheses
+- precedence as in Splunk: parentheses > NOT > OR > AND
+  (so `a b OR c` means `a AND (b OR c)`)
+- `*` is the only wildcard; values compare case-insensitively, field names
+  are case-sensitive; `\\` and `\"` are unescaped in values
+- multivalue (list) fields: `=` is true if any value matches, `!=` is true
+  only if the field exists and no value matches; `NOT field=x` is also true
+  when the field is absent
+
+Anything else (bare keywords, <, >, lowercase and/or, functions) stops the
+test with an error instead of being guessed.
+
+Every positive fixture must match and no negative fixture may match. Each
+rule's test_config.json must declare every fixture in its "fixtures" manifest.
 """
 
-# fail function
-def fail(msg: str):
-    print(f"[FAIL] {msg}")
-    sys.exit(1)
+BOOLEAN_KEYWORDS = {"AND", "OR", "NOT"}
 
 
-# log function
-def log(msg: str):
-    print(f"[INFO] {msg}")
+# error raised for search syntax the local evaluator does not support
+class SplunkSearchError(Exception):
+    pass
 
 
-# parse the Splunk detection file
-def parse_detection_file(path: Path) -> tuple[dict, str]:
-    # read the SPL detection file line-by-line so metadata headers can be seperated
-    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-    # stored in comment headers
-    metadata = {}
-    # query lines hold the actual SPL search body after headers are removed
-    query_lines = []
-
-    for line in lines:
-        # parse metadata key/value pairs from commented header lines
-        if line.startswith("# ") and ":" in line:
-            key, value = line[2:].split(":", 1)
-            metadata[key.strip().lower()] = value.strip()
-        else:
-            # everything else is treated as part of the SPL query
-            query_lines.append(line)
-
-    # rebuild the SPL query body
-    query = "\n".join(query_lines).strip()
-
-    # required metadata fields that query detecion file must define
-    required = [
-        "name",
-        "mitre",
-        "description",
-        "app",
-        "cron_schedule",
-        "disabled",
-        "email_subject",
-        "email_message",
-    ]
-
-    # fail fast if anything required metadata field is missing
-    missing = [k for k in required if k not in metadata]
-    if missing:
-        fail(f"{path.name} missing metadata keys: {', '.join(missing)}")
-
-    # fail if the detection contains no actual SPL query
-    if not query:
-        fail(f"{path.name} has an empty search query")
-
-    return metadata, query
-
-
-def load_test_config(rule_stem: str) -> dict:
-    # build the expected path to the per-rule test configuration file
-    config_path = TESTS_DIR / rule_stem / "test_config.json"
-    # ensure config file exists
-    if not config_path.exists():
-        fail(f"Missing test config: {config_path.relative_to(ROOT)}")
-
-    # load and parse the JSON config file
-    try:
-        return json.loads(config_path.read_text(encoding="utf-8"))
-    except Exception as e:
-        # fail if config JSON is invalid or unreadable
-        fail(f"Invalid JSON in {config_path.relative_to(ROOT)}: {e}")
-
-
-def normalize_fixture_event(raw_event: dict) -> dict:
-    # ensure each fixture is a JSON object
-    if not isinstance(raw_event, dict):
-        fail("Fixture event must be a JSON object")
-
-    # some fixture exports may wrap the real event inside a "result" key
-    # normalize that format so downstream evaluation always sees the event body
-    if "result" in raw_event and isinstance(raw_event["result"], dict):
-        return raw_event["result"]
-
-    return raw_event
-
-
-def read_positive_fixture_events(rule_stem: str) -> list[dict]:
-    # positive test fixtures live under tests/splunk/<rule_stem>/positive
-    fixture_dir = TESTS_DIR / rule_stem / "positive"
-    # ensure positive fixture directory exists
-    if not fixture_dir.exists():
-        fail(f"Missing positive fixture directory: {fixture_dir.relative_to(ROOT)}")
-
-    # load all JSON fixtures in deterministic sorted order
-    events = []
-    for path in sorted(fixture_dir.glob("*.json")):
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            events.append(normalize_fixture_event(raw))
-        except Exception as e:
-            # fail if any fixture file contains invalid JSON
-            fail(f"Invalid fixture JSON in {path.relative_to(ROOT)}: {e}")
-
-    # at least one positive fixture is required for a meaningful true-positive test
-    if not events:
-        fail(f"No positive fixtures found in {fixture_dir.relative_to(ROOT)}")
-
-    return events
-
-
-# extract only the base search portion before the first pipe
+# extract only the base search portion before the first pipe outside quotes
 def extract_base_search(query: str) -> str:
-    return query.split("|", 1)[0].strip()
+    in_quotes = False
+    i = 0
+    while i < len(query):
+        ch = query[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == "|" and not in_quotes:
+            return query[:i].strip()
+        i += 1
+    return query.strip()
 
 
-# remove index=... termins since local fixture evaluation does not model Splunk indexes
-def remove_index_terms(expr: str) -> str:
-    expr = re.sub(r"\bindex\s*=\s*\S+", "", expr, flags=re.IGNORECASE)
-    return " ".join(expr.split())
-
-
-def normalize_expression(expr: str) -> str:
-    # flatten newlines/carriage returns into spaces for consistent parsing
-    expr = expr.replace("\n", " ").replace("\r", " ")
-    # add spacing around comparison operators to make tokenization easier
-    expr = expr.replace("!=", " != ")
-    expr = re.sub(r"(?<![!<>=])=(?!=)", " = ", expr)
-    # add spacing around parentheses
-    expr = expr.replace("(", " ( ").replace(")", " ) ")
-    # normalize boolean operators for easier downstream parsing
-    expr = re.sub(r"\bAND\b", " AND ", expr, flags=re.IGNORECASE)
-    expr = re.sub(r"\bOR\b", " OR ", expr, flags=re.IGNORECASE)
-    expr = re.sub(r'([A-Za-z0-9_.]+)\s*\+\s*(".*?")', r"\1 = \2", expr)
-
-    #collapse repeated whitespace into clean, normalized string
-    expr = " ".join(expr.split())
-    return expr.strip()
-
-
-# convert normalized search expression into tokens for parsing
+# split the base search into tokens: "(", ")", and terms
+# a term runs until whitespace or a parenthesis outside double quotes
 def tokenize(expr: str) -> list[str]:
-    # supports: parentheses, quoted strings, bare words/operators
     tokens = []
     i = 0
     n = len(expr)
 
     while i < n:
         ch = expr[i]
-
-        # skip whitespace
         if ch.isspace():
             i += 1
             continue
-
-        # parentheses are standalone tokens
         if ch in "()":
             tokens.append(ch)
             i += 1
             continue
 
-        # capture quoted string as a single token
-        if ch == '"':
-            j = i + 1
-            value = ['"']
-            escaped = False
+        start = i
+        in_quotes = False
+        while i < n:
+            c = expr[i]
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == '"':
+                in_quotes = not in_quotes
+            elif not in_quotes and (c.isspace() or c in "()"):
+                break
+            i += 1
 
-            while j < n:
-                c = expr[j]
-                value.append(c)
-
-                if c == '"' and not escaped:
-                    break
-
-                if c == "\\" and not escaped:
-                    escaped = True
-                else:
-                    escaped = False
-
-                j += 1
-
-            tokens.append("".join(value))
-            i = j + 1
-            continue
-
-        # capture bare token until whitespace or parenthesis is reached
-        j = i
-        while j < n and not expr[j].isspace() and expr[j] not in "()":
-            j += 1
-        tokens.append(expr[i:j])
-        i = j
+        if in_quotes:
+            raise SplunkSearchError(f"Unterminated quoted string starting at: {expr[start:start + 40]}")
+        tokens.append(expr[start:i])
 
     return tokens
 
 
-# identify boolean operators used in the local expression parser
-def is_boolean_token(token: str) -> bool:
-    return token.upper() in {"AND", "OR"}
-
-
-# identify boolean operators used in the local expression parser
-def is_operator_token(token: str) -> bool:
-    return token in {"=", "!="}
-
-
-# determine whether tokens[index:index+3] form a valid comparison
-def starts_comparison(tokens: list[str], index: int) -> bool:
-    if index + 2 >= len(tokens):
-        return False
-
-    field = tokens[index]
-    operator = tokens[index + 1]
-    value = tokens[index + 2]
-
-    # field token cannot itself be a parenthesis or operator
-    if field in {"(", ")"} or is_boolean_token(field) or is_operator_token(field):
-        return False
-
-    # operator must be one of the supported comparison tokens
-    if not is_operator_token(operator):
-        return False
-
-    # value token cannot be a parenthesis or boolean operator
-    if value in {"(", ")"} or is_boolean_token(value):
-        return False
-
-    return True
-
-
-# Splunk base implies AND's between adjacted comparisons
-# this helper explicitly inserts them so the parser can handle them
-def insert_implicit_ands(tokens: list[str]) -> list[str]:
-    result = []
+# join "field = value" written with spaces into one term
+def merge_spaced_operators(tokens: list[str]) -> list[str]:
+    merged = []
     i = 0
-
     while i < len(tokens):
-        # Copy complete comparison as a unit: field op value
-        if starts_comparison(tokens, i):
-            result.extend(tokens[i:i + 3])
-            i += 3
-
-            # insert implicit AND if the next token starts another comparison
-            # or opens a grouped comparison
-            if i < len(tokens):
-                if tokens[i] == "(" or starts_comparison(tokens, i):
-                    result.append("AND")
+        if tokens[i] in {"=", "!="} and merged and i + 1 < len(tokens):
+            merged[-1] = merged[-1] + tokens[i] + tokens[i + 1]
+            i += 2
             continue
-
-        token = tokens[i]
-        result.append(token)
+        merged.append(tokens[i])
         i += 1
-
-        # insert implicit AND after a closing parenthesis if another grouped
-        # expression or comparison immediately follows
-        if token == ")" and i < len(tokens):
-            if tokens[i] == "(" or starts_comparison(tokens, i):
-                result.append("AND")
-
-    return result
+    return merged
 
 
-# remove surrounding double quotes from a token value
-def strip_quotes(value: str) -> str:
-    value = value.strip()
+# remove surrounding quotes and unescape \\ and \"
+def unquote_value(value: str) -> str:
     if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
-        return value[1:-1]
-    return value
+        value = value[1:-1]
+    return re.sub(r'\\([\\"])', r"\1", value)
 
 
-# pull the field value directly form the event
-def extract_event_value(event: dict, field: str):
-    value = event.get(field)
+# split a term into (field, operator, value)
+def parse_comparison(term: str) -> tuple[str, str, str]:
+    match = re.match(r'^([A-Za-z_][A-Za-z0-9_.\-:]*)(!=|<=|>=|=|<|>)(.*)$', term, re.DOTALL)
+    if not match:
+        raise SplunkSearchError(
+            f"Unsupported search term '{term}': bare keywords and lowercase and/or "
+            "are not supported by the local evaluator"
+        )
 
-    # if the event field is a list, choose the last non-empty value
-    # helps normalize multi-value fields for a local comparison
+    field, operator, value = match.groups()
+    if operator not in {"=", "!="}:
+        raise SplunkSearchError(f"Unsupported operator '{operator}' in term '{term}'")
+    if value == "":
+        raise SplunkSearchError(f"Missing value in term '{term}'")
+    if value.startswith('"') != value.endswith('"') or (value == '"'):
+        raise SplunkSearchError(f"Badly quoted value in term '{term}'")
+    if not value.startswith('"') and '"' in value:
+        raise SplunkSearchError(f"Unexpected quote inside unquoted value in term '{term}'")
+
+    return field, operator, unquote_value(value)
+
+
+# recursive descent parser for Splunk search precedence:
+#   and_expr := or_expr ([AND] or_expr)*
+#   or_expr  := not_expr (OR not_expr)*
+#   not_expr := NOT not_expr | primary
+#   primary  := "(" and_expr ")" | comparison
+class SearchParser:
+    def __init__(self, tokens: list[str]):
+        self.tokens = tokens
+        self.pos = 0
+
+    def peek(self) -> str | None:
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def take(self) -> str:
+        token = self.peek()
+        if token is None:
+            raise SplunkSearchError("Unexpected end of search expression")
+        self.pos += 1
+        return token
+
+    # a term, NOT, or "(" can start an operand of an implicit AND
+    def starts_operand(self, token: str | None) -> bool:
+        return token is not None and token != ")" and token not in {"AND", "OR"}
+
+    def parse(self):
+        node = self.parse_and()
+        if self.peek() is not None:
+            raise SplunkSearchError(f"Unexpected token '{self.peek()}' in search expression")
+        return node
+
+    def parse_and(self):
+        items = [self.parse_or()]
+        while True:
+            token = self.peek()
+            if token == "AND":
+                self.take()
+                items.append(self.parse_or())
+            elif self.starts_operand(token):
+                items.append(self.parse_or())
+            else:
+                break
+        # index= terms evaluate to TRUE; drop them from AND groups
+        if len(items) > 1:
+            items = [item for item in items if item != ("true",)] or [("true",)]
+        return items[0] if len(items) == 1 else ("and", items)
+
+    def parse_or(self):
+        items = [self.parse_not()]
+        while self.peek() == "OR":
+            self.take()
+            items.append(self.parse_not())
+        return items[0] if len(items) == 1 else ("or", items)
+
+    def parse_not(self):
+        if self.peek() == "NOT":
+            self.take()
+            return ("not", self.parse_not())
+        return self.parse_primary()
+
+    def parse_primary(self):
+        token = self.take()
+        if token == "(":
+            node = self.parse_and()
+            if self.take() != ")":
+                raise SplunkSearchError("Missing closing parenthesis in search expression")
+            return node
+        if token == ")" or token in BOOLEAN_KEYWORDS:
+            raise SplunkSearchError(f"Unexpected '{token}' in search expression")
+
+        field, operator, value = parse_comparison(token)
+        # index= selects where events live; fixtures are not stored in an index
+        if field.lower() == "index":
+            if operator != "=":
+                raise SplunkSearchError("Only index=<name> is supported for index terms")
+            return ("true",)
+        return ("cmp", field, operator, value)
+
+
+# parse a base search into an AST
+def parse_base_search(base_search: str):
+    tokens = merge_spaced_operators(tokenize(base_search))
+    if not tokens:
+        return ("true",)
+    return SearchParser(tokens).parse()
+
+
+# render an AST so the parsed precedence is visible in logs
+def format_ast(node) -> str:
+    kind = node[0]
+    if kind == "true":
+        return "TRUE"
+    if kind == "cmp":
+        _, field, operator, value = node
+        return f'{field}{operator}"{value}"'
+    if kind == "not":
+        return f"NOT {format_ast(node[1])}"
+    joiner = " AND " if kind == "and" else " OR "
+    return "(" + joiner.join(format_ast(child) for child in node[1]) + ")"
+
+
+# compile a Splunk value pattern: only * is a wildcard, case-insensitive
+def compile_pattern(value: str) -> re.Pattern:
+    parts = [re.escape(part) for part in value.split("*")]
+    return re.compile(".*".join(parts), re.IGNORECASE | re.DOTALL)
+
+
+# values of a field as strings; [] when the field is absent or null
+def field_values(event: dict, field: str) -> list[str]:
+    if field not in event or event[field] is None:
+        return []
+    value = event[field]
     if isinstance(value, list):
-        non_empty = [str(v) for v in value if str(v).strip()]
-        if non_empty:
-            return non_empty[-1]
-        return ""
-
-    return value
-
-
-# compare values using case-insensitive wildcard matching
-# approximates common Splunk-style matching behavior for base searches
-def wildcard_match(actual: object, pattern: str) -> bool:
-    actual_str = "" if actual is None else str(actual)
-    return fnmatch.fnmatch(actual_str.lower(), pattern.lower())
+        return [str(v) for v in value if v is not None]
+    return [str(value)]
 
 
 def compare_field(event: dict, field: str, operator: str, value: str) -> bool:
-    # extract the event value and normalize the comparison target
-    actual = extract_event_value(event, field)
-    expected = strip_quotes(value)
+    values = field_values(event, field)
+    pattern = compile_pattern(value)
+    any_match = any(pattern.fullmatch(v) for v in values)
 
-    # support patterns like "*powershell*"
     if operator == "=":
-        return wildcard_match(actual, expected)
-
-    # negate wildcard match result
-    if operator == "!=":
-        return not wildcard_match(actual, expected)
-
-    # unsupported operators should fail immediately
-    fail(f"Unsupported operator '{operator}' in local SPL evaluator")
-    return False
-
-
-def parse_primary(tokens: list[str], pos: int):
-    # parse the smallest valid expression
-    if pos >= len(tokens):
-        fail("Unexpected end of expression")
-
-    token = tokens[pos]
-
-    # handle parenthesized expressions recursively 
-    if token == "(":
-        node, pos = parse_or(tokens, pos + 1)
-        if pos >= len(tokens) or tokens[pos] != ")":
-            fail("Missing closing parenthesis in search expression")
-        return node, pos + 1
-
-    # comparisons require at least 3 tokens
-    if pos + 2 >= len(tokens):
-        fail(f"Incomplete comparison near token '{token}'")
-
-    field = tokens[pos]
-    operator = tokens[pos + 1]
-    value = tokens[pos + 2]
-
-    # only = and != are supported in this local evaluator
-    if not is_operator_token(operator):
-        fail(f"Unsupported operator '{operator}' in local SPL evaluator")
-
-    # return AST node for comparison and the updated parse position
-    node = ("cmp", field, operator, value)
-    return node, pos + 3
-
-
-# parse left-associative AND expressions
-def parse_and(tokens: list[str], pos: int):
-    left, pos = parse_primary(tokens, pos)
-
-    while pos < len(tokens) and tokens[pos].upper() == "AND":
-        right, pos = parse_primary(tokens, pos + 1)
-        left = ("and", left, right)
-
-    return left, pos
-
-
-# parse left-associative OR expressions
-def parse_or(tokens: list[str], pos: int):
-    left, pos = parse_and(tokens, pos)
-
-    while pos < len(tokens) and tokens[pos].upper() == "OR":
-        right, pos = parse_and(tokens, pos + 1)
-        left = ("or", left, right)
-
-    return left, pos
+        return any_match
+    # field!=x is false when the field is absent, unlike NOT field=x
+    return bool(values) and not any_match
 
 
 # evaluate the parsed expression tree against a single event
 def eval_ast(node, event: dict) -> bool:
     kind = node[0]
-
+    if kind == "true":
+        return True
     if kind == "cmp":
         _, field, operator, value = node
         return compare_field(event, field, operator, value)
-
+    if kind == "not":
+        return not eval_ast(node[1], event)
     if kind == "and":
-        return eval_ast(node[1], event) and eval_ast(node[2], event)
-
+        return all(eval_ast(child, event) for child in node[1])
     if kind == "or":
-        return eval_ast(node[1], event) or eval_ast(node[2], event)
-
-    # fail if an unexpected AST node type appears
-    fail(f"Unsupported AST node '{kind}'")
-    return False
+        return any(eval_ast(child, event) for child in node[1])
+    raise SplunkSearchError(f"Unsupported AST node '{kind}'")
 
 
 def event_matches_base_search(event: dict, base_search: str) -> bool:
-    # strip out index terms in local fixture evaluation
-    expr = remove_index_terms(base_search)
-    # normalize formatting and operators before parsing
-    expr = normalize_expression(expr)
-
-    # empty base search matches everything
-    if not expr:
-        return True
-
-    # tokenize and insert explicit ANDs where Splunk syntax implies them
-    tokens = tokenize(expr)
-    tokens = insert_implicit_ands(tokens)
-
-    # parse expression into an AST
-    ast, pos = parse_or(tokens, 0)
-
-    # ensure the full expression was consumed cleanly
-    if pos != len(tokens):
-        remaining = " ".join(tokens[pos:])
-        fail(f"Could not fully parse search expression. Remaining tokens: {remaining}")
-
-    # evaluate the AST against the event
-    return eval_ast(ast, event)
+    return eval_ast(parse_base_search(base_search), event)
 
 
-def run_rule_test(rule_path: Path):
-    # derive rule stem
-    rule_stem = rule_path.stem
-    # load test config and positive events
-    config = load_test_config(rule_stem)
-    positive_events = read_positive_fixture_events(rule_stem)
+# fixtures keep the Splunk export shape {"preview": ..., "result": {...}}
+def load_fixture_event(path: Path) -> dict:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and isinstance(raw.get("result"), dict):
+        raw = raw["result"]
+    if not isinstance(raw, dict):
+        raise ValueError("fixture event must be a JSON object")
+    return raw
 
-    # parse the SPL detection file and isolate the base search
-    _, query = parse_detection_file(rule_path)
-    base_search = extract_base_search(query)
 
-    # minimum number of positive events that must match for the test to pass
-    expected_positive_min = int(config.get("expected_positive_min", 1))
+# test one rule; returns a list of problems
+def run_rule_test(rule_path: Path) -> list[str]:
+    problems = []
+    test_dir = SPLUNK_TESTS_DIR / rule_path.stem
 
-    matched = 0
-    # evaluate each position event against the base search
-    for event in positive_events:
-        if event_matches_base_search(event, base_search):
-            matched += 1
+    if not test_dir.is_dir():
+        return [f"Missing test directory for {rule_path.name}: {rel(test_dir)}"]
 
-    log(f"Testing {rule_path.name} locally with base search: {base_search}")
-    log(f"Matched {matched} of {len(positive_events)} positive fixture event(s)")
-
-    # fail if the rule does not meet its expected positive threshold
-    if matched < expected_positive_min:
-        fail(
-            f"{rule_path.name} failed local true-positive test: "
-            f"matched={matched}, expected at least {expected_positive_min}"
+    config = load_test_config(test_dir / "test_config.json", problems)
+    if config is None:
+        return problems
+    if "expected_positive_min" in config:
+        problems.append(
+            f"{rel(test_dir / 'test_config.json')}: expected_positive_min is no longer "
+            "supported; every positive fixture must match"
         )
 
-    log(
-        f"Local true-positive test passed for {rule_path.name} "
-        f"(matched={matched}, expected_min={expected_positive_min})"
-    )
+    fixtures = validate_fixture_manifest(test_dir, config, problems)
+
+    _, query = parse_splunk_detection(rule_path, problems)
+    base_search = extract_base_search(query)
+    try:
+        ast = parse_base_search(base_search)
+    except SplunkSearchError as e:
+        problems.append(f"{rule_path.name}: {e}")
+        return problems
+
+    log(f"Testing {rule_path.name}")
+    log(f"  parsed as: {format_ast(ast)}")
+
+    for fixture in fixtures:
+        if not fixture["path"].is_file():
+            continue
+        label = f"{fixture['key']} ({fixture.get('origin', '?')})"
+        try:
+            event = load_fixture_event(fixture["path"])
+            matched = eval_ast(ast, event)
+        except (ValueError, SplunkSearchError) as e:
+            problems.append(f"{rel(fixture['path'])}: {e}")
+            continue
+
+        expected = fixture["kind"] == "positive"
+        if matched == expected:
+            outcome = "matched" if matched else "did not match"
+            print(f"[PASS] {rule_path.name} {outcome} {label}")
+        else:
+            outcome = "did not match" if expected else "matched"
+            print(f"[FAIL] {rule_path.name} {outcome} {label}")
+            problems.append(f"{rule_path.name} {outcome} {fixture['kind']} fixture {rel(fixture['path'])}")
+
+    return problems
 
 
 def main():
-    # ensure Splunk detections directory exists
-    if not SPLUNK_DIR.exists():
-        fail(f"Missing Splunk detections directory: {SPLUNK_DIR.relative_to(ROOT)}")
+    if not SPLUNK_DIR.is_dir():
+        fail(f"Missing Splunk detections directory: {rel(SPLUNK_DIR)}")
 
-    # collect all .spl detection files in deterministic order
-    files = sorted(SPLUNK_DIR.glob("*.spl"))
+    files = list_splunk_files()
     if not files:
         fail("No .spl files found")
 
+    problems = []
     for rule_path in files:
-        # each rule must have a matching test directory under test/splunk/<rule_stem>
-        test_dir = TESTS_DIR / rule_path.stem
-        if not test_dir.exists():
-            fail(
-                f"Missing test directory for {rule_path.name}: "
-                f"{test_dir.relative_to(ROOT)}"
-            )
-        # test path must be a directory, not a file
-        if not test_dir.is_dir():
-            fail(
-                f"Test path for {rule_path.name} is not a directory: "
-                f"{test_dir.relative_to(ROOT)}"
-            )
-        # each rule must also define a test_config.json file
-        config_path = test_dir / "test_config.json"
-        if not config_path.exists():
-            fail(
-                f"Missing test_config.json for {rule_path.name}: "
-                f"{config_path.relative_to(ROOT)}"
-            )
-        # run local true-positive validation for this rule
-        run_rule_test(rule_path)
+        problems.extend(run_rule_test(rule_path))
 
-    print("[PASS] Local Splunk detection true-positive tests succeeded")
+    if problems:
+        for problem in problems:
+            print(f"[FAIL] {problem}")
+        fail(f"Local Splunk detection tests found {len(problems)} problem(s)")
+
+    print("[PASS] Local Splunk detection tests succeeded (all positives matched, no negatives matched)")
 
 
 if __name__ == "__main__":

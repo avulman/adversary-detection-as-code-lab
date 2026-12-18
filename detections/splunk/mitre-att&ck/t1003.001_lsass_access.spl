@@ -1,14 +1,15 @@
 # name: T1003.001 LSASS Access
 # mitre: T1003.001
-# description: Detect access to LSASS process
+# description: Sysmon EventCode 10 process access to lsass.exe where GrantedAccess is one of eleven masks that include PROCESS_VM_READ (0x10) as used by Mimikatz, ProcDump and comsvcs MiniDump, excluding a full-path allowlist of known system callers (wininit, csrss, lsm, WmiPrvSE and Defender MsMpEng under its Platform directory)
 # app: search
 # cron_schedule: */5 * * * *
 # disabled: 0
 # email_to: ${ALERT_EMAIL_TO}
-# email_subject: Splunk Alert - LSASS Access
-# email_message: Potential credential dumping detected.
+# email_subject: Splunk Alert - T1003.001 LSASS Access
+# email_message: A non-allowlisted process opened lsass.exe with a memory-read access mask. Possible credential dumping.
 
-index=sysmon EventCode=10 TargetImage="*lsass.exe" (GrantedAccess=0x1010 OR GrantedAccess=0x1410 OR GrantedAccess=0x1F0FFF)
-| table _time host User SourceImage TargetImage GrantedAccess CallTrace
+index=sysmon EventCode=10 TargetImage="*\\lsass.exe"
+(GrantedAccess="0x1010" OR GrantedAccess="0x1038" OR GrantedAccess="0x1410" OR GrantedAccess="0x1418" OR GrantedAccess="0x1438" OR GrantedAccess="0x143a" OR GrantedAccess="0x1f0fff" OR GrantedAccess="0x1f1fff" OR GrantedAccess="0x1f2fff" OR GrantedAccess="0x1f3fff" OR GrantedAccess="0x1fffff")
+SourceImage!="C:\\Windows\\System32\\wininit.exe" SourceImage!="C:\\Windows\\System32\\csrss.exe" SourceImage!="C:\\Windows\\System32\\lsm.exe" SourceImage!="C:\\Windows\\System32\\wbem\\WmiPrvSE.exe" SourceImage!="C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\*\\MsMpEng.exe"
+| table _time host SourceUser SourceImage TargetImage GrantedAccess CallTrace
 | sort - _time
-
