@@ -1,3 +1,18 @@
+"""
+Validates repository structure and detection standards.
+
+- Ensures required directories and files exist
+- Validates Splunk metadata, Sigma tags and Suricata SIDs against the
+  technique in each detection's filename
+- Checks detections, validation scenarios and the coverage matrix in both
+  directions (no missing docs, no docs for detections that do not exist)
+- Validates the Security Onion state file (the record of what was last
+  deployed). The one-change-per-run limit is enforced by
+  deploy_to_securityonion.py before it touches Security Onion, not here.
+
+Every problem is collected and printed before exiting non-zero.
+"""
+
 import re
 
 from detection_common import (
@@ -26,21 +41,6 @@ from detection_common import (
     technique_from_stem,
     warn,
 )
-
-"""
-Validates repository structure and detection standards.
-
-- Ensures required directories and files exist
-- Validates Splunk metadata, Sigma tags and Suricata SIDs against the
-  technique in each detection's filename
-- Checks detections, validation scenarios and the coverage matrix in both
-  directions (no missing docs, no docs for detections that do not exist)
-- Validates the Security Onion state file (the record of what was last
-  deployed). The one-change-per-run limit is enforced by
-  deploy_to_securityonion.py before it touches Security Onion, not here.
-
-Every problem is collected and printed before exiting non-zero.
-"""
 
 # expected coverage matrix columns, in order
 MATRIX_COLUMNS = [

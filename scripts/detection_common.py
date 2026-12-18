@@ -1,8 +1,3 @@
-from pathlib import Path
-import json
-import re
-import sys
-
 """
 Shared helpers for the detection-as-code scripts.
 
@@ -19,6 +14,11 @@ Functions that take an optional `problems` list append error messages to it
 when it is given (collect-all mode) and stop the script with [FAIL] when it
 is not (fail-fast mode).
 """
+
+from pathlib import Path
+import json
+import re
+import sys
 
 # root directory relative to this file
 ROOT = Path(__file__).resolve().parent.parent
@@ -68,18 +68,18 @@ PCAP_STATUSES = {"withheld", "included"}
 PCAP_SUFFIXES = {".pcap", ".pcapng"}
 
 
-# fail function
+# print a failure and exit non-zero
 def fail(msg: str):
     print(f"[FAIL] {msg}")
     sys.exit(1)
 
 
-# log function
+# print an informational message
 def log(msg: str):
     print(f"[INFO] {msg}")
 
 
-# warn function - non-fatal
+# print a non-fatal warning
 def warn(msg: str):
     print(f"[WARN] {msg}")
 

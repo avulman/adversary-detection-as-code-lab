@@ -1,19 +1,3 @@
-from pathlib import Path
-import json
-import re
-
-from detection_common import (
-    SPLUNK_DIR,
-    SPLUNK_TESTS_DIR,
-    fail,
-    list_splunk_files,
-    load_test_config,
-    log,
-    parse_splunk_detection,
-    rel,
-    validate_fixture_manifest,
-)
-
 """
 Tests Splunk detections offline against JSON fixture events.
 
@@ -39,6 +23,22 @@ test with an error instead of being guessed.
 Every positive fixture must match and no negative fixture may match. Each
 rule's test_config.json must declare every fixture in its "fixtures" manifest.
 """
+
+from pathlib import Path
+import json
+import re
+
+from detection_common import (
+    SPLUNK_DIR,
+    SPLUNK_TESTS_DIR,
+    fail,
+    list_splunk_files,
+    load_test_config,
+    log,
+    parse_splunk_detection,
+    rel,
+    validate_fixture_manifest,
+)
 
 BOOLEAN_KEYWORDS = {"AND", "OR", "NOT"}
 

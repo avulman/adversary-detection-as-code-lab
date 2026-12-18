@@ -32,7 +32,9 @@ test-results/
 *.tmp
 *.bak
 
-# packet captures are excluded intentionally, for security: they contain the
-# lab's real network activity. Replay results are recorded in
-# tests/suricata/<rule>/test_config.json instead.
+# packet captures contain lab network activity and are not published;
+# replay results are recorded in tests/suricata/<rule>/test_config.json
 *.pcap
+
+# Security Onion deploy debug snapshots
+so_debug_*.html

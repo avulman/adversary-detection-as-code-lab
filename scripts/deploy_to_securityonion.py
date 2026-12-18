@@ -1,3 +1,11 @@
+"""
+Automates full lifecycle management of Security Onion detections.
+
+- Compares repo state vs deployed state
+- Creates, updates, and deletes detections via UI automation
+- Ensures consistency using state tracking
+"""
+
 from pathlib import Path
 import json
 import os
@@ -18,26 +26,18 @@ from detection_common import (
     log,
 )
 
-"""
-Automates full lifecycle management of Security Onion detections.
-
-- Compares repo state vs deployed state
-- Creates, updates, and deletes detections via UI automation
-- Ensures consistency using state tracking
-"""
-
-# Security Onion NDR credentials
+# Security Onion UI connection settings
 SO_UI_URL = os.getenv("SO_UI_URL", "").strip().rstrip("/")
 SO_UI_USERNAME = os.getenv("SO_UI_USERNAME", "").strip()
 SO_UI_PASSWORD = os.getenv("SO_UI_PASSWORD", "").strip()
 
-# wait intervals
+# UI wait intervals (ms)
 SHORT_WAIT_MS = 1500
 MEDIUM_WAIT_MS = 3000
 LONG_WAIT_MS = 5000
 
 
-# capture full HTML content of Playwright page - full DOM snapshot
+# write a full DOM snapshot of the page for debugging
 def write_debug_html(page: Page, filename: str = "so_debug_page.html"):
     debug_path = ROOT / filename
     debug_path.write_text(page.content(), encoding="utf-8")
@@ -45,7 +45,7 @@ def write_debug_html(page: Page, filename: str = "so_debug_page.html"):
 
 
 
-# capture full human-readable page
+# print the page's visible text for debugging
 def print_page_debug(page: Page, label: str):
     print(f"[DEBUG] ===== {label} =====")
     try:
@@ -98,7 +98,7 @@ def extract_yaml_title(content: str, fallback: str) -> str:
     return value or fallback
 
 
-# checks if directory state exists before reading/writing state files
+# ensure the state directory exists
 def ensure_state_dir():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -109,8 +109,7 @@ def load_state() -> dict:
     return load_state_file()
 
 
-# save state file to locally compare new pushes to state
-# this means if a rule is updated, a git pull is required to update state file
+# persist deployed state; the workflow commits it back to the repo
 def save_state(state: dict):
     ensure_state_dir()
     STATE_FILE.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
@@ -120,13 +119,9 @@ def save_state(state: dict):
 def parse_suricata_rule(name: str, content: str) -> dict:
     raw = clean_rule_content(content)
     return {
-        # identify engine type
         "engine": "suricata",
-        # original filename or rule identifier
         "name": name,
-        # cleaned rule content
         "content": raw,
-        # extract human-readable lookup key from the rule
         "lookup": extract_msg(raw, Path(name).stem),
     }
 
@@ -136,15 +131,10 @@ def parse_sigma_rule(name: str, content: str) -> dict:
     raw = clean_rule_content(content)
     title = extract_yaml_title(raw, Path(name).stem)
     return {
-        # identify engine type
         "engine": "sigma",
-        # original filename or rule identifier
         "name": name,
-        # cleaned rule content
         "content": raw,
-        # extract human-readable lookup key from the rule
         "lookup": title,
-        # store title for downstream use
         "title": title,
     }
 
@@ -161,7 +151,7 @@ def build_repo_state_changes(repo_state: dict, saved_state: dict) -> list[dict]:
     return diff_security_onion_rules(repo_state, saved_state)
 
 
-# perform login to Security Onion UI via Playwright automation
+# log in to the Security Onion UI
 def ui_login(page: Page):
     page.goto(f"{SO_UI_URL}/login", wait_until="domcontentloaded")
     page.wait_for_timeout(MEDIUM_WAIT_MS)
@@ -198,7 +188,7 @@ def go_to_detections(page: Page):
     page.wait_for_timeout(LONG_WAIT_MS)
 
 
-# open in a new tab
+# open the detections page in a new tab
 def open_detections_in_fresh_tab(context: BrowserContext) -> Page:
     page = context.new_page()
     page.goto(f"{SO_UI_URL}/#/detections", wait_until="domcontentloaded")
@@ -214,7 +204,7 @@ def build_detection_title_query(title: str) -> str:
     return f'* AND so_detection.title:"{escaped}"'
 
 
-# use search to filter for rule
+# filter the detections list by rule title
 def search_for_rule(page: Page, text: str):
     query = build_detection_title_query(text)
     encoded_query = quote(query, safe="")
@@ -226,7 +216,7 @@ def search_for_rule(page: Page, text: str):
     page.wait_for_timeout(LONG_WAIT_MS)
 
 
-# helper function to simply identify text
+# return the table row that contains a matched text locator
 def _row_from_text_locator(text_locator: Locator) -> Locator | None:
     try:
         if text_locator.count() == 0:
@@ -239,10 +229,10 @@ def _row_from_text_locator(text_locator: Locator) -> Locator | None:
     return None
 
 
-# locate detection row in the UI using multiple fallback strategies (can be a bit buggy with UI)
+# locate a detection row: exact title/msg match, then regex, then file name
 def find_rule_row_in_ui(page: Page, rule: dict) -> Locator | None:
     lookup = rule.get("lookup") or rule["name"]
-    # first perform search
+    # filter the list first
     search_for_rule(page, lookup)
 
     # try exact match on lookup (preferred method)
@@ -277,16 +267,16 @@ def find_rule_row_in_ui(page: Page, rule: dict) -> Locator | None:
     return None
 
 
-# helper to find rule
+# True if the rule is listed in the UI
 def find_rule_in_ui(page: Page, rule: dict) -> bool:
     return find_rule_row_in_ui(page, rule) is not None
 
 
-# navigate to detections page and ensure the create action alerts
+# open the create-detection dialog
 def open_create_detection_dialog(page: Page):
     go_to_detections(page)
 
-    # various page status plus selectors
+    # candidate selectors for the create (+) button
     plus_selectors = [
         '[data-aid*="create"]',
         '[data-aid*="add"]',
@@ -297,7 +287,6 @@ def open_create_detection_dialog(page: Page):
         'button:has(svg)',
     ]
 
-    # iterate plus selectors
     for selector in plus_selectors:
         try:
             locator = page.locator(selector).first
@@ -366,7 +355,7 @@ def _select_license(page: Page):
     page.wait_for_timeout(MEDIUM_WAIT_MS)
 
 
-# fills out the three fields needed for creating Suricata detection
+# fill language, license and signature for a Suricata detection
 def fill_suricata_detection_form(page: Page, rule: dict):
     signature_selectors = [
         '#detection-signature-create',
@@ -398,7 +387,7 @@ def fill_suricata_detection_form(page: Page, rule: dict):
     fail("Could not fill Signature field")
 
 
-# fills out the three fields required for creating Sigma detection
+# fill language, license and signature for a Sigma detection
 def fill_sigma_detection_form(page: Page, rule: dict):
     signature_selectors = [
         '#detection-signature-create',
@@ -431,8 +420,8 @@ def fill_sigma_detection_form(page: Page, rule: dict):
     fail("Could not fill Sigma rule field")
 
 
-# based on selected button labels, select the first that works.
-# this helps with resilience in minor UI wording differences
+# click the first button whose label matches one of the patterns
+# (tolerates minor wording differences between UI versions)
 def click_first_matching_button(page: Page, patterns: list[str], failure_message: str):
     for pattern in patterns:
         try:
@@ -449,7 +438,7 @@ def click_first_matching_button(page: Page, patterns: list[str], failure_message
     fail(failure_message)
 
 
-# main function called for creating Suricata rule
+# create a Suricata detection through the UI
 def create_suricata_rule_in_ui(page: Page, rule: dict):
     log(f"Creating Suricata detection in UI for {rule['name']}")
     open_create_detection_dialog(page)
@@ -462,7 +451,7 @@ def create_suricata_rule_in_ui(page: Page, rule: dict):
     print(f"[PASS] Submitted create flow for {rule['name']}")
 
 
-# main function called for creating Sigma rule
+# create a Sigma detection through the UI
 def create_sigma_rule_in_ui(page: Page, rule: dict):
     log(f"Creating Sigma detection in UI for {rule['name']}")
     log(f"Sigma title parsed as: {rule['title']}")
@@ -477,7 +466,7 @@ def create_sigma_rule_in_ui(page: Page, rule: dict):
     print(f"[PASS] Submitted create flow for {rule['name']}")
 
 
-# searches for rule presence in UI
+# fail unless the rule is listed in the UI
 def verify_rule_present_in_ui(page: Page, rule: dict):
     search_for_rule(page, rule.get("lookup") or rule["name"])
     page.reload(wait_until="networkidle")
@@ -539,7 +528,7 @@ def validate_suricata_sids(repo_state: dict, saved_state: dict):
         fail("Suricata SID collision(s) found between repo and state: " + "; ".join(collisions))
 
 
-# searches for detecction and returns if it's found or not
+# fail if the rule is still listed in the UI after deletion
 def verify_rule_absent_in_ui(context: BrowserContext, rule: dict):
     temp_page = open_detections_in_fresh_tab(context)
     try:
@@ -560,7 +549,7 @@ def verify_rule_absent_in_ui(context: BrowserContext, rule: dict):
     fail(f"Rule still appears in UI after deletion: {rule['name']}")
 
 
-# select checkbox for rule
+# select the filtered rule's checkbox
 def select_filtered_results_checkbox(page: Page, rule: dict) -> bool:
     lookup = rule.get("lookup") or rule["name"]
     search_for_rule(page, lookup)
@@ -588,7 +577,7 @@ def select_filtered_results_checkbox(page: Page, rule: dict) -> bool:
     return False
 
 
-# select bulk delete checkbox
+# set the bulk action to Delete
 def choose_bulk_action_delete(page: Page):
     try:
         bulk_label = page.get_by_text(re.compile(r"Bulk Action\s*:", re.I)).first
@@ -647,7 +636,7 @@ def choose_bulk_action_delete(page: Page):
     print_page_debug(page, "bulk action delete failure")
     fail("Could not set Bulk Action to Delete")
 
-# self explanatory
+# click GO to apply the bulk action
 def click_go_button(page: Page):
     go_patterns = [r"^GO$", r"^Go$"]
 
@@ -684,7 +673,7 @@ def click_go_button(page: Page):
     fail("Could not click GO button for bulk action")
 
 
-# confirm the deleete dialog was prompted ("are you sure you want to...")
+# confirm the delete dialog
 def confirm_delete_popup(page: Page):
     yes_patterns = [r"^YES$", r"^Yes$"]
 
@@ -735,7 +724,7 @@ def delete_rule_in_ui(page: Page, rule: dict):
     print(f"[PASS] Delete action confirmed in UI for {rule['name']}")
 
 
-# click Options button
+# open the Options menu on the detections page
 def click_options_on_detections_page(page: Page):
     option_selectors = [
         '[data-aid*="options"]',
@@ -760,7 +749,7 @@ def click_options_on_detections_page(page: Page):
     fail("Could not click Options on the detections list page")
 
 
-# click the differential update to sync new rule creation
+# run a Suricata differential update so rule changes take effect
 def differential_update_suricata(context: BrowserContext):
     temp_page = open_detections_in_fresh_tab(context)
     try:
@@ -779,9 +768,9 @@ def differential_update_suricata(context: BrowserContext):
         temp_page.close()
 
 
-# core orchestrator: applies a single change (create/update/delete) with strict ONE change per push
+# apply one change (create, update or delete) and record it in the state file
 def apply_single_change(page: Page, context: BrowserContext, change: dict, saved_state: dict):
-    # --- SURICATA ENGINE ---
+    # Suricata
     if change["engine"] == "suricata":
         old_rule = None
         if change["old_content"]:
@@ -822,7 +811,7 @@ def apply_single_change(page: Page, context: BrowserContext, change: dict, saved
 
         fail(f"Unsupported change action: {change['action']}")
 
-    # --- SIGMA ENGINE ---
+    # Sigma
     if change["engine"] == "sigma":
         old_rule = None
         if change["old_content"]:
@@ -862,7 +851,7 @@ def apply_single_change(page: Page, context: BrowserContext, change: dict, saved
     fail(f"Unsupported detection engine: {change['engine']}")
 
 
-# entry for CI/CD execution
+# CI entry point
 def main():
     # validate environment variables
     if not SO_UI_URL or not SO_UI_USERNAME or not SO_UI_PASSWORD:
@@ -886,7 +875,7 @@ def main():
         )
     )
 
-    # enforce single-change-er-push policy (critical for stability)
+    # apply at most one Security Onion change per run
     if len(changes) > 1:
         formatted = ", ".join(
             f"{item['engine']}:{item['action']}:{item['name']}" for item in changes

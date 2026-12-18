@@ -1,15 +1,13 @@
-from detection_common import extract_sid, list_suricata_files, load_state
-
-AUTO_SID_START = 1_000_000
-
 """
-This is a very simple helper for identifying the next available SID for Suricata rules.
-As the rules file grows, finding next available SID can be tedious.
+Prints the next free Suricata SID.
 
 SIDs in the repo and in the state file both count as used. The result is
 always above the highest one, so lower retired SIDs are never handed out again.
 """
 
+from detection_common import extract_sid, list_suricata_files, load_state
+
+AUTO_SID_START = 1_000_000
 
 # collect all SIDs currently defined in the repo rules
 def collect_repo_sids() -> set[int]:
@@ -31,7 +29,7 @@ def collect_state_sids() -> set[int]:
     return sids
 
 
-# take repo SIDs, state SIDs, then get the highest number, +1, then return
+# print one above the highest SID in the repo or state file
 def main():
     all_sids = collect_repo_sids() | collect_state_sids()
 

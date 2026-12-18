@@ -1,21 +1,3 @@
-from pathlib import Path
-import ipaddress
-import json
-import re
-
-import yaml
-
-from detection_common import (
-    SIGMA_TESTS_DIR,
-    SO_SIGMA_DIR,
-    fail,
-    list_sigma_files,
-    load_test_config,
-    log,
-    rel,
-    validate_fixture_manifest,
-)
-
 """
 Tests Sigma rules offline against JSON fixture events.
 
@@ -39,6 +21,24 @@ with an error instead of silently not matching.
 Every positive fixture must match and no negative fixture may match. Each
 rule's test_config.json must declare every fixture in its "fixtures" manifest.
 """
+
+from pathlib import Path
+import ipaddress
+import json
+import re
+
+import yaml
+
+from detection_common import (
+    SIGMA_TESTS_DIR,
+    SO_SIGMA_DIR,
+    fail,
+    list_sigma_files,
+    load_test_config,
+    log,
+    rel,
+    validate_fixture_manifest,
+)
 
 SUPPORTED_MODIFIERS = {"contains", "startswith", "endswith", "cidr", "all"}
 MISSING = object()

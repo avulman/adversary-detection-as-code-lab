@@ -1,52 +1,42 @@
 # T1018 - Remote System Discovery
 
 ## Objective
-Detect ICMP echo requests (ping) sent to internal hosts, which adversaries use to find live systems before further reconnaissance or lateral movement.
+Detect ICMP echo requests to internal hosts, used to find live systems before further reconnaissance.
 
 ## Telemetry
-- Suricata
-- Protocol: ICMP
-- Host: SENSOR-NSM
+- Suricata on SENSOR-NSM (Security Onion), ICMP
 
 ## Detection Logic
-See `t1018_icmp_ping.rules`
+See `t1018_icmp_ping.rules`.
 
 ```
 alert icmp any any -> $HOME_NET any (msg:"T1018 ICMP Echo Request to Internal Host"; itype:8; threshold:type limit, track by_src, count 1, seconds 60; classtype:misc-activity; sid:1000006; rev:1;)
 ```
 
-- `itype:8`: ICMP Echo Request
-- `-> $HOME_NET`: only pings of internal hosts are in scope
-- `threshold: type limit, track by_src, count 1, seconds 60`: at most one alert per source per minute, so a ping sweep of a /24 produces one alert instead of hundreds
+- `itype:8`: echo request; `-> $HOME_NET`: internal targets only
+- `threshold: type limit`: at most one alert per source per minute, so a sweep produces one alert, not hundreds
 
-**Mapping change.** This rule was previously mapped to T1046 Network Service Discovery. Pinging a host tells you whether it is up, not which services it runs, so it is host discovery: T1018 Remote System Discovery. Because the rule changed meaning, it was given a new SID (1000006). The old SID, 1000002, is retired and will not be reused.
+Mapped to T1018 rather than T1046: a ping shows whether a host is up, not which services it runs.
 
 ## Why It Matters
-Adversaries may attempt to get a listing of other systems by IP address, hostname, or other logical identifier on a network that may be used for Lateral Movement from the current system. Utilities such as `ping` are commonly used, and ICMP sweeps are one of the simplest ways to map which hosts are alive.
+Ping sweeps are the simplest way to map live hosts ahead of lateral movement.
 
 ## Expected Artifacts
-- ICMP traffic
-- Type: 8 (Echo Request)
-- Source IP: Attacker
-- Destination IP: Target host in `$HOME_NET`
+- ICMP type 8 from the attacker to a host in `$HOME_NET`
 - At most one alert per source per 60 seconds
 
 ## Validation
-1. Run `ping 10.10.10.20`
-2. Run `ping -c 5 10.10.10.20` (Linux) or `ping -n 5 10.10.10.20` (Windows), and confirm only one alert is raised for the burst
-3. Verify the alert appears in Security Onion Suricata alerts view
+1. `ping -n 5 10.10.10.20` (Windows) or `ping -c 5 10.10.10.20` (Linux)
+2. Confirm a single alert for the burst in Security Onion
 
 ## Result
 
-| Check | Result | Date | Evidence |
-|-------|--------|------|----------|
-| Live lab validation | Pass (author-observed) | 2026-03-22 | Not retained (lab decommissioned) |
-| PCAP replay, current logic | Pass, Suricata 7.0.15 | 2026-12-17 | Alert count in `tests/suricata/t1018_icmp_ping/test_config.json` (`last_verified`) |
-| Automated regression | Rule load test on every CI run; PCAP replay skipped because the PCAP is withheld | Every CI run | `tests/suricata/t1018_icmp_ping/` |
-
-The rule logic changed on 2026-12-17 (new SID, `$HOME_NET` scoping, rate limit). The live validation above applied to the previous logic (SID 1000002, every echo request from any source to any destination). The current logic was validated by replaying the captured lab PCAP on 2026-12-17, before the PCAPs were withheld from the repository.
+| Check | Result | Evidence |
+|-------|--------|----------|
+| Lab validation (March 2026, initial revision) | Pass | Observed in the lab; artifacts not retained |
+| PCAP replay (Suricata 7.0.15) | Pass, 9 alerts | `last_verified` in `tests/suricata/t1018_icmp_ping/test_config.json` |
 
 ## Tuning Notes
-- Ping is common and usually benign: monitoring systems, load balancers and troubleshooting all generate it. This rule is low fidelity (matrix score 2) and is most useful for correlation, for example a ping from a host that shortly afterwards triggers the Nmap or lateral movement rules.
-- Suppress known monitoring sources by IP in the Security Onion threshold configuration.
-- A sweep-specific variant would track by source and alert on echo requests to many distinct destinations, which Suricata thresholds cannot express directly; that is better done in the SIEM.
+- Ping is usually benign (monitoring, troubleshooting). Score 2: best used for correlation, for example a ping followed by the Nmap or lateral movement rules.
+- Suppress monitoring sources in the Security Onion threshold configuration.
+- Counting distinct destinations per source (true sweep detection) is better done in the SIEM.

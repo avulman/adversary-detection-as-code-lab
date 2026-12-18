@@ -1,34 +1,30 @@
-# Txxxx.xxx - (MITRE ATT&CK Name)
+# Txxxx.xxx - ATT&CK Technique Name
 
 ## Objective
---what is the point of this detection?
+What the detection is meant to catch, in one or two sentences.
 
 ## Telemetry
---telemetry
+- Data source, sensor or host, index
 
 ## Detection Logic
-See `<stem>.spl`, `<stem>.rules` or `<stem>.yml` (exact detection file name, in backticks)
+See `<stem>.spl` / `<stem>.rules` / `<stem>.yml`. Summarize the logic and its scoping.
 
 ## Why It Matters
---pull definition from: https://attack.mitre.org/techniques/Txxxx/ (use the sub-technique's own text, not the parent's)
+Why adversaries use the technique (see https://attack.mitre.org/techniques/Txxxx/).
 
 ## Expected Artifacts
---artifacts
+- Fields and values the detection keys on
 
 ## Validation
-1. step 1 to replicate
-2. step 2 to replicate
-3. etc.
+1. Steps to reproduce the activity
+2. How to confirm the alert
 
 ## Result
-Do not write a bare "Pass". State what was observed, when, and what evidence exists.
 
-| Check | Result | Date | Evidence |
-|-------|--------|------|----------|
-| Live lab validation | Pass / Fail (author-observed) | YYYY-MM-DD | Where the alert or search output is kept, or "not retained" |
-| Automated regression | What CI runs (fixtures or PCAP replay) and its outcome | Every CI run | `tests/<engine>/<stem>/` |
-
-If the rule logic changed after the live validation, say so, and say what the current logic has been validated against.
+| Check | Result | Evidence |
+|-------|--------|----------|
+| Lab validation (date) | Pass / Fail | Where the alert or search output is kept |
+| Fixture tests / PCAP replay | Pass / Fail | `tests/<engine>/<stem>/` |
 
 ## Tuning Notes
---what can be adjusted?
+- Known false positives, blind spots and suggested filters

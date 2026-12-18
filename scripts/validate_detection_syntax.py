@@ -1,3 +1,17 @@
+"""
+Validates detection syntax.
+
+- Sigma: YAML structure, required keys, a valid UUID id, level, status,
+  date formats and lowercase namespaced tags
+- Suricata: rule structure and required msg/sid/rev options
+- Splunk: metadata, then the SPL is sent to the Splunk REST parser
+
+The Splunk REST step needs SPLUNK_BASE_URL/USERNAME/PASSWORD. Run with
+--offline (or SKIP_SPLUNK_REST=1) to skip only that step when no Splunk
+instance is reachable; it is reported as [SKIP]. Without the flag,
+missing credentials fail the run.
+"""
+
 from pathlib import Path
 import datetime
 import json
@@ -24,26 +38,12 @@ from detection_common import (
 )
 from test_splunk_detections import SplunkSearchError, extract_base_search, parse_base_search
 
-"""
-Validates detection syntax.
-
-- Sigma: YAML structure, required keys, a valid UUID id, level, status,
-  date formats and lowercase namespaced tags
-- Suricata: rule structure and required msg/sid/rev options
-- Splunk: metadata, then the SPL is sent to the Splunk REST parser
-
-The Splunk REST step needs SPLUNK_BASE_URL/USERNAME/PASSWORD. Run with
---offline (or SKIP_SPLUNK_REST=1) to skip only that step when no Splunk
-instance is reachable; it is reported as [SKIP]. Default behaviour is
-unchanged: missing credentials fail the run.
-"""
-
 # Splunk API creds for syntax validation
 SPLUNK_BASE_URL = os.getenv("SPLUNK_BASE_URL", "").rstrip("/")
 SPLUNK_USERNAME = os.getenv("SPLUNK_USERNAME", "")
 SPLUNK_PASSWORD = os.getenv("SPLUNK_PASSWORD", "")
 
-# skip the Splunk REST parser step (lab is offline)
+# skip the Splunk REST parser step when no Splunk instance is available
 OFFLINE = "--offline" in sys.argv[1:] or os.getenv("SKIP_SPLUNK_REST", "").strip().lower() in {"1", "true", "yes"}
 
 # allowed Sigma values (Sigma rule specification)
@@ -238,7 +238,7 @@ def validate_suricata_rules():
 def splunk_parse_search(query: str, path: Path):
     import requests
 
-    # disable SSL warnings for lab
+    # the lab Splunk instance uses a self-signed certificate
     requests.packages.urllib3.disable_warnings()
 
     if not SPLUNK_BASE_URL or not SPLUNK_USERNAME or not SPLUNK_PASSWORD:
@@ -251,7 +251,6 @@ def splunk_parse_search(query: str, path: Path):
     if not normalized_query.lower().startswith(("search ", "|", "from ")):
         normalized_query = f"search {normalized_query}"
 
-    # ensure query starts with valid SPL command
     url = f"{SPLUNK_BASE_URL}/services/search/parser"
 
     # send query to Splunk parser endpoint

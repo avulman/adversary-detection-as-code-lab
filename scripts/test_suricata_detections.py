@@ -1,3 +1,18 @@
+"""
+Tests Suricata rules.
+
+For every rule:
+- the rule's sid must equal expected_sid in its test_config.json
+- the rule is load-tested with `suricata -T` (it must parse and load)
+- PCAPs declared in the "pcaps" manifest are replayed if they are on disk:
+  positive PCAPs must raise at least expected_alert_min alerts for the sid
+  in total, negative PCAPs must raise none
+
+PCAPs are withheld from the repository because they reveal lab network
+activity. When none are on disk, replay is reported as [SKIP] together with
+the recorded last_verified result; that is not a failure.
+"""
+
 from pathlib import Path
 import json
 import os
@@ -16,21 +31,6 @@ from detection_common import (
     rel,
     validate_pcap_manifest,
 )
-
-"""
-Tests Suricata rules.
-
-For every rule:
-- the rule's sid must equal expected_sid in its test_config.json
-- the rule is load-tested with `suricata -T` (it must parse and load)
-- PCAPs declared in the "pcaps" manifest are replayed if they are on disk:
-  positive PCAPs must raise at least expected_alert_min alerts for the sid
-  in total, negative PCAPs must raise none
-
-PCAPs are withheld from the repository because they reveal lab network
-activity. When none are on disk, replay is reported as [SKIP] together with
-the recorded last_verified result; that is not a failure.
-"""
 
 # Npcap provides wpcap.dll, which the Windows Suricata build needs to start
 NPCAP_DIR = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "Npcap"

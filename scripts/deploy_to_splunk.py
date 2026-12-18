@@ -1,9 +1,17 @@
+"""
+Deploys Splunk detections as scheduled alerts via REST API.
+
+- Parses detection metadata from SPL files
+- Creates or updates saved searches
+- Configures alerting and scheduling
+"""
+
 import os
 import requests
 
 from detection_common import fail, list_splunk_files, parse_splunk_detection
 
-# required Splunk detection files
+# Splunk connection settings
 SPLUNK_BASE_URL = os.getenv("SPLUNK_BASE_URL", "").rstrip("/")
 SPLUNK_USERNAME = os.getenv("SPLUNK_USERNAME", "")
 SPLUNK_PASSWORD = os.getenv("SPLUNK_PASSWORD", "")
@@ -16,20 +24,11 @@ ALERT_EMAIL_TO = os.getenv("ALERT_EMAIL_TO", "")
 DEFAULT_EARLIEST_TIME = "-10m@m"
 DEFAULT_LATEST_TIME = "-5m@m"
 
-# disable SSL cert warnings because lab instance of Splunk
+# the lab Splunk instance uses a self-signed certificate
 requests.packages.urllib3.disable_warnings()
 
 
-"""
-Deploys Splunk detections as scheduled alerts via REST API.
-
-- Parses detection metadata from SPL files
-- Creates or updates saved searches
-- Configures alerting and scheduling
-"""
-
-
-# establish Splunk connection
+# create an authenticated Splunk REST session
 def splunk_session():
     # validate required Splunk connection settings
     if not SPLUNK_BASE_URL or not SPLUNK_USERNAME or not SPLUNK_PASSWORD:
@@ -41,9 +40,8 @@ def splunk_session():
 
     # create reusable HTTP session for Splunk REST API calls
     s = requests.Session()
-    # configure creds
     s.auth = (SPLUNK_USERNAME, SPLUNK_PASSWORD)
-    # disable cert verification for lab
+    # self-signed lab certificate
     s.verify = False
     return s
 
@@ -57,7 +55,7 @@ def get_saved_search(session, owner: str, app: str, name: str):
 # build full REST payload used for create and update operations
 def build_payload(metadata: dict, query: str):
     return {
-        # alert nanme, query, description
+        # alert name, query and description
         "name": metadata["name"],
         "search": query,
         "description": f'{metadata["description"]} | MITRE {metadata["mitre"]}',
@@ -94,7 +92,7 @@ def build_payload(metadata: dict, query: str):
     }
 
 
-# creates the detection
+# create a saved search
 def create_saved_search(session, owner: str, app: str, metadata: dict, query: str):
     # build REST endpoint for creating new saved search
     url = f"{SPLUNK_BASE_URL}/servicesNS/{owner}/{app}/saved/searches"
@@ -103,19 +101,19 @@ def create_saved_search(session, owner: str, app: str, metadata: dict, query: st
     # submit creation (POST) request
     return session.post(url, data=data)
 
-# update detection
+# update an existing saved search
 def update_saved_search(session, owner: str, app: str, metadata: dict, query: str):
     # build REST endpoint for updating an existing saved search
     url = f"{SPLUNK_BASE_URL}/servicesNS/{owner}/{app}/saved/searches/{requests.utils.quote(metadata['name'], safe='')}"
     # reuse the standard alert payload
     data = build_payload(metadata, query)
-    # remove name as update modifies query, not name
+    # the name identifies the saved search and cannot change on update
     data.pop("name", None)
     # submit update request
     return session.post(url, data=data)
 
 
-# deployment workflow
+# deploy every Splunk detection as a scheduled alert
 def main():
     # collect all Splunk detection files from the MITRE directory
     detection_files = list_splunk_files()
@@ -125,11 +123,11 @@ def main():
 
     # create authenticated Splunk API session
     session = splunk_session()
-    # app scoped...
+    # app-level object (owner 'nobody')
     owner = "nobody"
 
     for path in detection_files:
-        # parse metadata annd SPL query from detection file
+        # parse metadata and SPL query
         metadata, query = parse_splunk_detection(path)
         app = metadata["app"]
         name = metadata["name"]
@@ -147,7 +145,7 @@ def main():
         existing = get_saved_search(session, owner, app, name)
         print(f"[DEBUG] Existence check status={existing.status_code}")
 
-        # saved search already exists, so upddate it in place
+        # saved search exists: update it in place
         if existing.status_code == 200:
             r = update_saved_search(session, owner, app, metadata, query)
             if r.ok:

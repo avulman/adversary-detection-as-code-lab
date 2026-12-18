@@ -5,13 +5,13 @@
     "positive/icmp_ping.pcap": {
       "origin": "captured",
       "status": "withheld",
-      "description": "Lab capture (packets 2026-03-30 03:24-03:43 UTC) of ICMP echo requests from ATTACKER 10.10.10.50 to CORP-DC-01 10.10.10.10 (754 packets). Withheld from the public repository because it contains lab network traffic; replay is skipped when the file is absent."
+      "description": "Lab capture (packets 2026-03-30 03:24-03:43 UTC) of ICMP echo requests from ATTACKER 10.10.10.50 to CORP-DC-01 10.10.10.10 (754 packets). Withheld from the repository because it contains lab network traffic."
     }
   },
   "last_verified": {
     "date": "2026-12-17",
     "suricata_version": "7.0.15",
     "alerts": 9,
-    "note": "Replayed against the captured PCAP before it was withheld from the repo. The previous unthrottled rule (sid 1000002) produced 377 alerts on the same capture; the new rule is limited to 1 alert per source per 60 seconds."
+    "note": "Replayed against the captured lab PCAP. The rate limit yields at most 1 alert per source per 60 seconds."
   }
 }
